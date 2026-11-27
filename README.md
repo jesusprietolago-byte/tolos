@@ -1,4 +1,4 @@
-# Pocket Pal — shared virtual pet handheld
+# TOLOS — shared virtual pet handheld
 
 Two identical handheld devices sharing one persistent online world: a cosy
 top-down pixel-art house with a shared mascot, rooms, furniture, a garden, a

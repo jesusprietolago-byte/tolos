@@ -1,13 +1,36 @@
 # AGENTS.md
 
-This file is read by AI coding agents working in this repository. Keep it short
+This file is read by AI coding agents working in the **TOLOS** repository. Keep it short
 and keep it accurate: update it whenever the build commands, architecture or
 hard rules change.
 
 ## Project
 
-Pocket Pal — a shared virtual pet handheld for two people. Visualizer-first:
+TOLOS — a shared virtual pet handheld for two people (Tolos Handheld device,
+Tolos World shared world, Tolos Pet mascot category). Visualizer-first:
 the desktop SDL2 build is the test platform. No hardware prototypes.
+Historical name: "Pocket Pal".
+
+## Team (OpenCode subagents)
+
+Specialized agents live in `.opencode/agents/` and are invoked via the `subagent`
+tool. Project Lead (this session) coordinates.
+
+| Agent | File | Mode | Scope |
+|---|---|---|---|
+| firmware-engineer | `.opencode/agents/firmware-engineer.md` | subagent | `firmware/`, `shared/` (portability) |
+| game-engineer | `.opencode/agents/game-engineer.md` | subagent | `sim/`, `shared/`, `tests/` |
+| backend-engineer | `.opencode/agents/backend-engineer.md` | subagent | `shared/net/`, `docs/` |
+| asset-designer | `.opencode/agents/asset-designer.md` | subagent | `assets/`, `tools/`, `docs/` |
+| qa-engineer | `.opencode/agents/qa-engineer.md` | subagent | read-only + `tests/` |
+
+Rules:
+- Project Lead divides work into small, verifiable units and defines interfaces
+  before delegating interdependent tasks.
+- Avoid concurrent edits to the same files.
+- Each specialist documents changes and tests; Project Lead reviews and integrates.
+- QA is independent: verifies, does not rubber-stamp.
+- No automatic commits without review.
 
 ## Build and test
 

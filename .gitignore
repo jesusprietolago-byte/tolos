@@ -1,0 +1,9 @@
+.tools/
+build/
+save/
+shots/
+*.exe
+*.o
+.DS_Store
+Thumbs.db
+*.pak

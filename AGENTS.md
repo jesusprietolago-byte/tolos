@@ -84,6 +84,7 @@ Phase A0 (visualizer + local game) in progress. Working today:
   away-decay.
 - Offline queue (in-memory), online toggle.
 - 59 host tests.
+- Asset packer (PNG → 8-bit indexed .pak) with a self-test; format documented.
 
-Next: asset packer (PNG → 8-bit indexed .pak), furniture placement, messages,
-activity feed, day/night tint, then Phase B multiplayer.
+Next: .pak loader in C++, furniture placement, messages, activity feed,
+day/night tint, then Phase B multiplayer.

@@ -14,7 +14,7 @@ TEST_TARGET := build/pocket-pal-tests.exe
 SHARED_OBJ  := $(filter-out build/main.o,$(OBJ))
 TEST_OBJ    := $(SHARED_OBJ) build/test_main.o
 
-.PHONY: all run shot clean test
+.PHONY: all run shot clean test pack gen-test-asset
 
 all: $(TARGET)
 
@@ -39,6 +39,12 @@ test: $(TEST_TARGET)
 
 $(TEST_TARGET): $(TEST_OBJ)
 	$(CXX) $(TEST_OBJ) -o $@
+
+pack:
+	python tools\pack_assets.py assets\tiles.png assets\tiles.pak --tile 16
+
+gen-test-asset:
+	python tools\pack_assets.py --gen-test assets\test_sheet.png --tile 16
 
 clean:
 	@if exist build rmdir /S /Q build

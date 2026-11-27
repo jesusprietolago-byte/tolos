@@ -1,0 +1,28 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up w64devkit
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/skeeto/w64devkit/releases/download/v2.11.0/w64devkit-x64-2.11.0.7z.exe" -OutFile w64devkit-setup.exe
+          .\w64devkit-setup.exe -y -o .tools
+      - name: Set up SDL2
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip" -OutFile SDL2-mingw.zip
+          Expand-Archive -Path SDL2-mingw.zip -DestinationPath .tools
+      - name: Build
+        run: .tools\w64devkit\bin\make.exe
+      - name: Test
+        run: .tools\w64devkit\bin\make.exe test
+      - name: Asset packer smoke test
+        run: |
+          python tools\pack_assets.py --gen-test assets\test_sheet.png --tile 16
+          python tools\pack_assets.py assets\test_sheet.png assets\test_sheet.pak --tile 16
+          python tools\pack_assets.py --check assets\test_sheet.pak

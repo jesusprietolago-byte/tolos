@@ -3,6 +3,14 @@
 #include <algorithm>
 
 namespace pp {
+namespace {
+
+float clampNeed(float v) { return std::clamp(v, kNeedMin, kNeedMax); }
+
+// Per-second live decay. Index order matches Needs::operator[].
+const float kDecayRate[5] = {0.050f, 0.035f, 0.020f, 0.045f, 0.030f};
+
+}  // namespace
 
 float& Needs::operator[](int i) {
     switch (i) {
@@ -28,10 +36,15 @@ float Needs::average() const {
     return (hunger + energy + hygiene + fun + affection) / 5.0f;
 }
 
+void clampNeeds(Needs& n) {
+    for (int i = 0; i < 5; ++i) n[i] = clampNeed(n[i]);
+}
+
 void applyNeedEffect(Needs& n, const std::string& action) {
-    auto add = [&](int i, float v) {
-        n[i] = std::clamp(n[i] + v, 0.0f, 100.0f);
-    };
+    // Effects never push a need outside the hard bounds, so a negative side
+    // effect (play drains energy, wash costs fun, feed costs hygiene) can never
+    // take a need below the minimum either.
+    auto add = [&](int i, float v) { n[i] = clampNeed(n[i] + v); };
     if (action == "feed") {
         add(0, 30.0f);
         add(2, -2.0f);
@@ -57,10 +70,13 @@ void applyNeedEffect(Needs& n, const std::string& action) {
 }
 
 void decayNeeds(Needs& n, float dt) {
-    static const float kRate[5] = {0.050f, 0.035f, 0.020f, 0.045f, 0.030f};
-    for (int i = 0; i < 5; ++i) {
-        n[i] = std::max(0.0f, n[i] - kRate[i] * dt);
-    }
+    if (dt <= 0.0f) return;
+    for (int i = 0; i < 5; ++i) n[i] = clampNeed(n[i] - kDecayRate[i] * dt);
+}
+
+void applySleepRecovery(Needs& n, float dt) {
+    if (dt <= 0.0f) return;
+    n.energy = clampNeed(n.energy + kSleepRecovery * dt);
 }
 
 void applyAwayDecay(Needs& n, double seconds) {
@@ -70,8 +86,7 @@ void applyAwayDecay(Needs& n, double seconds) {
     const double grace = capped * 0.25;
     static const double kRate[5] = {0.050, 0.035, 0.020, 0.045, 0.030};
     for (int i = 0; i < 5; ++i) {
-        n[i] = static_cast<float>(n[i] - kRate[i] * grace);
-        n[i] = std::max(n[i], 15.0f);
+        n[i] = clampNeed(static_cast<float>(n[i] - kRate[i] * grace));
     }
 }
 

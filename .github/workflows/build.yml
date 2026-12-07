@@ -9,14 +9,20 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Set up w64devkit
         run: |
           Invoke-WebRequest -Uri "https://github.com/skeeto/w64devkit/releases/download/v2.11.0/w64devkit-x64-2.11.0.7z.exe" -OutFile w64devkit-setup.exe
           .\w64devkit-setup.exe -y -o .tools
+          if (-not (Test-Path .tools\w64devkit\bin\g++.exe)) { throw "w64devkit not extracted" }
       - name: Set up SDL2
         run: |
           Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip" -OutFile SDL2-mingw.zip
           Expand-Archive -Path SDL2-mingw.zip -DestinationPath .tools
+          if (-not (Test-Path .tools\SDL2-2.32.10\x86_64-w64-mingw32\include\SDL2\SDL.h)) { throw "SDL2 not extracted" }
       - name: Build
         run: .tools\w64devkit\bin\make.exe
       - name: Test
@@ -26,3 +32,30 @@ jobs:
           python tools\pack_assets.py --gen-test assets\test_sheet.png --tile 16
           python tools\pack_assets.py assets\test_sheet.png assets\test_sheet.pak --tile 16
           python tools\pack_assets.py --check assets\test_sheet.pak
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            .pio
+          key: platformio-esp32s3-${{ hashFiles('firmware/platformio.ini', 'firmware/extra_script.py', 'firmware/boards/*.json') }}
+          restore-keys: |
+            platformio-esp32s3-
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build firmware (esp32s3)
+        run: cd firmware && python -m platformio run -e esp32s3
+      - name: Upload firmware binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tolos-firmware-esp32s3
+          path: firmware/.pio/build/esp32s3/firmware.bin

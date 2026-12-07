@@ -4,6 +4,16 @@
 
 namespace pp {
 
+// Hard bounds for every need. The pet never dies and never drops below the
+// minimum, no matter what happens: live decay, sleeping, away decay, action
+// effects, debug adjustments, server sync or loading a save file.
+inline constexpr float kNeedMin = 15.0f;
+inline constexpr float kNeedMax = 100.0f;
+
+// Energy regained per second while the pet sleeps. Applied by the server so the
+// value stays authoritative; the client only mirrors it.
+inline constexpr float kSleepRecovery = 1.1f;
+
 // Five needs, 0..100. Shared by the client prediction and the fake server so
 // both sides apply identical rules.
 struct Needs {
@@ -18,10 +28,18 @@ struct Needs {
     float average() const;
 };
 
+// Clamps every need into [kNeedMin, kNeedMax]. Single place that enforces the
+// invariant; call it after any bulk mutation (loading, syncing, debug).
+void clampNeeds(Needs& n);
+
 void applyNeedEffect(Needs& n, const std::string& action);
 
 // Per-second decay used by the live simulation.
 void decayNeeds(Needs& n, float dt);
+
+// Energy recovered while asleep. Only energy moves; the rest keeps decaying
+// through decayNeeds().
+void applySleepRecovery(Needs& n, float dt);
 
 // Lazy catch-up decay for time spent away. Graceful by design: the pet never
 // dies and never drops below 15 while nobody is playing.

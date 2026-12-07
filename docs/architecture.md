@@ -47,3 +47,11 @@ phase-2 option only.
 ## Shell
 
 Two-part OpenSCAD, printed by a service. Not implemented yet (Phase E).
+
+## Platform abstraction (A0.2)
+
+`shared/platform/platform.h` declares `PlatformServices` (function pointers for
+`nowSeconds`, `readFile`, `writeFile`) plus `pp::allocLarge`/`pp::freeLarge`.
+`LocalServer` and `Framebuffer` use these instead of `std::chrono`/`std::filesystem`
+or raw `new[]`. Host defaults live in `shared/platform/default.cpp`; device builds
+provide their own (PSRAM, RTC, LittleFS) and call `pp::setPlatform()`.

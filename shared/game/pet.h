@@ -18,6 +18,7 @@ enum class PetState { Idle, Walking, Acting, Sleeping };
 class Pet {
 public:
     Pet();
+    ~Pet();
 
     void placeAt(Point feet);
     void update(float dt, const Room& room);
@@ -26,8 +27,12 @@ public:
     bool interactWith(const Room& room, const Furniture& f);
     void cancel();
 
-    // Debug / server reconciliation.
-    void setNeeds(const Needs& n) { needs_ = n; }
+    // Server reconciliation. The client only mirrors authoritative values; it
+    // never invents needs of its own.
+    void setNeeds(const Needs& n) {
+        needs_ = n;
+        clampNeeds(needs_);
+    }
     void adjustNeed(int index, float delta);
     void applyEffect(const std::string& action);
     void sleepNow(float seconds);
@@ -72,7 +77,7 @@ private:
     float randomFloat(float lo, float hi);
     void buildFrames();
 
-    std::vector<uint16_t> frames_[5];
+    uint16_t* frames_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
 };
 
 }  // namespace pp

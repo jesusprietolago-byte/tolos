@@ -24,14 +24,26 @@ public:
     bool save() const;
 
     ActResult act(const std::string& actionId, const std::string& type);
-    void tick(float dt);
+
+    // One authoritative needs update per frame. `asleep` tells the server that
+    // the pet is sleeping, which is the only moment energy is recovered.
+    void tick(float dt, bool asleep);
 
     const Needs& needs() const { return needs_; }
+    // Server-side snapshot replacement (load, sync, tests). Clamped to the
+    // hard bounds so no caller can inject an invalid need.
+    void setNeeds(const Needs& n) {
+        needs_ = n;
+        clampNeeds(needs_);
+    }
     int seq() const { return seq_; }
     int eventCount() const { return events_; }
     const std::string& room() const { return room_; }
     void setRoom(const std::string& slug) { room_ = slug; }
     const std::string& lastAction() const { return lastAction_; }
+
+    // Debug / reconciliation (server-authoritative needs).
+    void adjustNeed(int index, float delta);
 
     void pushSnapshotTo(Needs& out) const { out = needs_; }
 

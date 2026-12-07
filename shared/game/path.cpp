@@ -37,16 +37,14 @@ std::vector<Point> findPath(const Room& room, Point from, Point to) {
     Point start = room.nearestWalkable(from.x, from.y);
     Point goal = room.nearestWalkable(to.x, to.y);
 
+    // nearestWalkable() only returns points whose tile centre is walkable, so
+    // the goal is always a valid A* target; no retry over the same invalid
+    // destination is needed.
     const int sx = std::clamp(tileOf(static_cast<float>(start.x)), 0, kCols - 1);
     const int sy = std::clamp(tileOf(static_cast<float>(start.y)), 0, kRows - 1);
     int gx = std::clamp(tileOf(static_cast<float>(goal.x)), 0, kCols - 1);
     int gy = std::clamp(tileOf(static_cast<float>(goal.y)), 0, kRows - 1);
 
-    if (!room.walkableTile(gx, gy)) {
-        goal = room.nearestWalkable(goal.x, goal.y);
-        gx = std::clamp(tileOf(static_cast<float>(goal.x)), 0, kCols - 1);
-        gy = std::clamp(tileOf(static_cast<float>(goal.y)), 0, kRows - 1);
-    }
     if (sx == gx && sy == gy) return {};
 
     struct Node {

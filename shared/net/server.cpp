@@ -1,18 +1,12 @@
 #include "net/server.h"
 
 #include <algorithm>
-#include <chrono>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
+
+#include "platform/platform.h"
 
 namespace pp {
 namespace {
-
-double nowSeconds() {
-    using clock = std::chrono::system_clock;
-    return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
-}
 
 std::string trim(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
@@ -27,10 +21,11 @@ void LocalServer::configure(const std::string& path) { path_ = path; }
 
 bool LocalServer::load() {
     if (path_.empty()) return false;
-    std::ifstream in(path_);
-    if (!in) return false;
+    std::string content;
+    if (!readFile(path_, content)) return false;
 
     double savedAt = 0.0;
+    std::istringstream in(content);
     std::string line;
     while (std::getline(in, line)) {
         const size_t eq = line.find('=');
@@ -53,17 +48,16 @@ bool LocalServer::load() {
     }
 
     if (savedAt > 0.0) applyAwayDecay(needs_, nowSeconds() - savedAt);
+    // A snapshot can come from an older build (or a hand-edited file), so
+    // normalise it to the hard bounds before it is ever used.
+    clampNeeds(needs_);
     return true;
 }
 
 bool LocalServer::save() const {
     if (path_.empty()) return false;
-    std::error_code ec;
-    const std::filesystem::path p(path_);
-    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
 
-    std::ofstream out(path_, std::ios::trunc);
-    if (!out) return false;
+    std::ostringstream out;
     out << "seq=" << seq_ << "\n";
     out << "events=" << events_ << "\n";
     out << "room=" << room_ << "\n";
@@ -73,7 +67,7 @@ bool LocalServer::save() const {
     out << "fun=" << needs_.fun << "\n";
     out << "affection=" << needs_.affection << "\n";
     out << "saved_at=" << static_cast<long long>(nowSeconds()) << "\n";
-    return true;
+    return writeFile(path_, out.str());
 }
 
 ActResult LocalServer::act(const std::string& actionId, const std::string& type) {
@@ -103,8 +97,14 @@ ActResult LocalServer::act(const std::string& actionId, const std::string& type)
     return r;
 }
 
-void LocalServer::tick(float dt) {
+void LocalServer::tick(float dt, bool asleep) {
     decayNeeds(needs_, dt);
+    if (asleep) applySleepRecovery(needs_, dt);
+}
+
+void LocalServer::adjustNeed(int index, float delta) {
+    float& v = needs_[index];
+    v = std::clamp(v + delta, kNeedMin, kNeedMax);
 }
 
 }  // namespace pp

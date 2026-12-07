@@ -1,8 +1,9 @@
 #pragma once
 
-#include <vector>
+#include <cstddef>
 
 #include "core/types.h"
+#include "platform/platform.h"
 
 namespace pp {
 
@@ -14,11 +15,15 @@ namespace pp {
 class Framebuffer {
 public:
     Framebuffer(int width, int height);
+    ~Framebuffer();
+
+    Framebuffer(const Framebuffer&) = delete;
+    Framebuffer& operator=(const Framebuffer&) = delete;
 
     int width() const { return w_; }
     int height() const { return h_; }
-    uint16_t* pixels() { return px_.data(); }
-    const uint16_t* pixels() const { return px_.data(); }
+    uint16_t* pixels() { return px_; }
+    const uint16_t* pixels() const { return px_; }
 
     void clear(uint16_t colour);
     void setPixel(int x, int y, uint16_t colour);
@@ -40,7 +45,7 @@ private:
 
     int w_ = 0;
     int h_ = 0;
-    std::vector<uint16_t> px_;
+    uint16_t* px_ = nullptr;
     Rect dirty_;
 };
 

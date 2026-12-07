@@ -319,6 +319,25 @@ RoomId previousRoom(RoomId id) {
     return RoomId::Living;
 }
 
+const char* roomSlug(RoomId id) {
+    switch (id) {
+        case RoomId::Living: return "living";
+        case RoomId::Bedroom: return "bedroom";
+        case RoomId::Kitchen: return "kitchen";
+        case RoomId::Garden: return "garden";
+    }
+    return "living";
+}
+
+RoomId roomIdFromSlug(const std::string& slug, RoomId fallback) {
+    static constexpr RoomId kRooms[] = {RoomId::Living, RoomId::Bedroom,
+                                        RoomId::Kitchen, RoomId::Garden};
+    for (RoomId id : kRooms) {
+        if (slug == roomSlug(id)) return id;
+    }
+    return fallback;
+}
+
 Room::Room(RoomId id) : def_(roomDef(id)) { buildTiles(); }
 
 void Room::buildTiles() {
@@ -442,13 +461,31 @@ bool Room::walkableTile(int tx, int ty) const {
 }
 
 Point Room::nearestWalkable(int px, int py) const {
-    if (walkable(px, py)) return {px, py};
+    // A* navigates on tile centres, so a pixel is only a valid destination when
+    // its own tile centre is walkable too. Accepting a pixel whose tile is
+    // blocked (map borders, furniture corners) made findPath() receive a goal
+    // it could never reach, which surfaced as "NO PATH".
+    const auto reachable = [this](int x, int y) {
+        return walkable(x, y) && walkableTile(x / kTile, y / kTile);
+    };
+
+    if (reachable(px, py)) return {px, py};
     for (int r = 8; r <= 220; r += 8) {
         for (int a = 0; a < 360; a += 12) {
             const double rad = a * 3.14159265358979 / 180.0;
             int nx = px + static_cast<int>(std::cos(rad) * r);
             int ny = py + static_cast<int>(std::sin(rad) * r);
-            if (walkable(nx, ny)) return {nx, ny};
+            if (reachable(nx, ny)) return {nx, ny};
+        }
+    }
+
+    // No reachable pixel around the point: fall back to the centre of the
+    // first walkable tile so the "valid tile" contract still holds.
+    for (int ty = 0; ty < kRows; ++ty) {
+        for (int tx = 0; tx < kCols; ++tx) {
+            if (walkableTile(tx, ty)) {
+                return {tx * kTile + kTile / 2, ty * kTile + kTile / 2};
+            }
         }
     }
     return {240, 240};

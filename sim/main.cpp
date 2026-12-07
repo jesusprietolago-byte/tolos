@@ -1,6 +1,18 @@
 #include <SDL.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <timeapi.h>
+#endif
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -88,16 +100,41 @@ int runHeadless(const Options& o) {
     pp::Framebuffer fb(480, 320);
 
     const int frames = o.frames > 0 ? o.frames : 90;
-    world.setFrameStats(30.0f, 0.0f);
     int tapX = -1, tapY = -1;
     if (!o.tap.empty()) std::sscanf(o.tap.c_str(), "%d,%d", &tapX, &tapY);
 
+    float fps = 0.0f;
+    float frameMs = 0.0f;
+    double sumFrameMs = 0.0;
+    float worstFrameMs = 0.0f;
+
+    using Clock = std::chrono::high_resolution_clock;
+    const auto sessionStart = Clock::now();
+
     for (int i = 0; i < frames; ++i) {
+        const auto frameStart = Clock::now();
         if (i == 10 && tapX >= 0) world.tap(tapX, tapY);
         world.update(1.0f / 30.0f);
         fb.clearDirty();
         world.render(fb);
+
+        const auto frameEnd = Clock::now();
+        const double dtMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+        const double dtSec = dtMs / 1000.0;
+        const float instFps = static_cast<float>(1.0 / std::max(dtSec, 1e-6));
+        if (fps <= 0.0f) fps = instFps;
+        else fps = fps * 0.9f + instFps * 0.1f;
+        frameMs = static_cast<float>(dtMs);
+        world.setFrameStats(fps, frameMs);
+
+        sumFrameMs += dtMs;
+        if (frameMs > worstFrameMs) worstFrameMs = frameMs;
     }
+
+    const auto sessionEnd = Clock::now();
+    const double totalSec = std::chrono::duration<double>(sessionEnd - sessionStart).count();
+    const double meanFps = (totalSec > 0.0) ? (frames / totalSec) : 0.0;
+    const double meanFrameMs = (frames > 0) ? (sumFrameMs / frames) : 0.0;
 
     std::string path = o.shotPath;
     if (path.empty()) path = o.shotDir + "/" + o.profile + ".png";
@@ -108,6 +145,8 @@ int runHeadless(const Options& o) {
     std::printf("wrote %s after %d frames\n", path.c_str(), frames);
     std::printf("room=%s pet=%s seq=%d\n", world.room().name(), world.pet().activity(),
                 world.server().seq());
+    std::printf("measured: %d frames, mean FPS %.1f, mean frame %.2f ms, worst frame %.2f ms\n",
+                frames, meanFps, meanFrameMs, worstFrameMs);
     const pp::Rect d = world.lastDirty();
     std::printf("last dirty rect: %d,%d %dx%d (%d bytes)\n", d.x, d.y, d.w, d.h,
                 d.w * d.h * 2);
@@ -116,6 +155,14 @@ int runHeadless(const Options& o) {
 }
 
 int runWindowed(const Options& o) {
+#ifdef _WIN32
+    // Force 1 ms timer resolution. Without this Windows rounds SDL_Delay up to
+    // ~15.6 ms, which overshoots the 30 FPS budget and lands on ~27 FPS.
+    timeBeginPeriod(1);
+#endif
+    // Also ask SDL for high timer resolution (no-op where unsupported).
+    SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "1");
+
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -132,8 +179,10 @@ int runWindowed(const Options& o) {
         return 1;
     }
 
-    SDL_Renderer* renderer = SDL_CreateRenderer(
-        window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    // No PRESENTVSYNC: the loop paces itself to exactly 30 FPS below. Mixing a
+    // 60 Hz vsync with manual pacing beats against the vblank and lands on
+    // ~27 FPS; presenting immediately and pacing in software hits the target.
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
     if (!renderer) {
         renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     }
@@ -166,11 +215,14 @@ int runWindowed(const Options& o) {
     Uint32 downAt = 0;
     int shotCounter = 0;
     int frames = 0;
-    float fps = 30.0f;
+    float fps = 0.0f;
     float frameMs = 0.0f;
+    double sumFrameMs = 0.0;
+    float worstFrameMs = 0.0f;
 
     Uint64 freq = SDL_GetPerformanceFrequency();
     Uint64 last = SDL_GetPerformanceCounter();
+    const Uint64 sessionStart = last;
     double accumulator = 0.0;
     const double step = 1.0 / 30.0;
 
@@ -230,8 +282,15 @@ int runWindowed(const Options& o) {
         double dt = static_cast<double>(now - last) / freq;
         last = now;
         dt = std::min(dt, 0.25);
-        fps = fps * 0.9f + static_cast<float>(1.0 / std::max(dt, 1e-6)) * 0.1f;
+        const float instFps = static_cast<float>(1.0 / std::max(dt, 1e-6));
+        if (fps <= 0.0f) fps = instFps;
+        else fps = fps * 0.9f + instFps * 0.1f;
 
+        // Measure the full per-frame work (simulation steps + render + present)
+        // so windowed and headless numbers are comparable. The FPS value itself
+        // still comes from wall-clock dt, which includes the deliberate 30 FPS
+        // pacing below; frameMs is the real cost of the work performed.
+        const Uint64 t0 = SDL_GetPerformanceCounter();
         accumulator += dt;
         if (accumulator > 0.2) accumulator = 0.2;
         while (accumulator >= step) {
@@ -239,7 +298,6 @@ int runWindowed(const Options& o) {
             accumulator -= step;
         }
 
-        const Uint64 t0 = SDL_GetPerformanceCounter();
         fb.clearDirty();
         world.render(fb);
 
@@ -258,18 +316,48 @@ int runWindowed(const Options& o) {
                                      freq * 1000.0);
         world.setFrameStats(fps, frameMs);
 
+        sumFrameMs += frameMs;
+        if (frameMs > worstFrameMs) worstFrameMs = frameMs;
+
         ++frames;
         if (o.frames > 0 && frames >= o.frames) running = false;
 
+        // Pace to the 30 FPS target. SDL_Delay has coarse (~15 ms) granularity
+        // on Windows, so a plain SDL_Delay(step - frameTime) drifts to ~27 FPS.
+        // Sleep for the bulk, then spin the final couple of milliseconds so the
+        // measured rate matches the real target instead of a timer artefact.
+        // Pace to the 30 FPS target. Sleep for the bulk but keep an 8 ms spin
+        // budget: SDL_Delay's wake latency on Windows is several milliseconds,
+        // and a tight spin over the last slice absorbs that jitter so the
+        // measured rate lands on 30 FPS instead of drifting to ~27.
         const double frameTime = static_cast<double>(SDL_GetPerformanceCounter() - now) / freq;
-        if (frameTime < step) SDL_Delay(static_cast<Uint32>((step - frameTime) * 1000.0));
+        if (frameTime < step) {
+            const double remaining = step - frameTime;
+            if (remaining > 0.018) {
+                SDL_Delay(static_cast<Uint32>((remaining - 0.016) * 1000.0));
+            }
+            while (static_cast<double>(SDL_GetPerformanceCounter() - now) / freq < step) {
+                // Busy-wait the final slice for accurate pacing.
+            }
+        }
     }
+
+    const double totalSec = (frames > 0)
+        ? static_cast<double>(SDL_GetPerformanceCounter() - sessionStart) / freq
+        : 0.0;
+    const double meanFps = (totalSec > 0.0) ? (static_cast<double>(frames) / totalSec) : 0.0;
+    const double meanFrameMs = (frames > 0) ? (sumFrameMs / frames) : 0.0;
+    std::printf("session: %d frames, mean FPS %.1f, mean frame %.2f ms, worst frame %.2f ms\n",
+                frames, meanFps, meanFrameMs, worstFrameMs);
 
     world.saveNow();
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
+#ifdef _WIN32
+    timeEndPeriod(1);
+#endif
     return 0;
 }
 

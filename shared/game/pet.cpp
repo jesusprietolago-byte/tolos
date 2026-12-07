@@ -1,7 +1,9 @@
-﻿#include "game/pet.h"
+#include "game/pet.h"
+#include "platform/platform.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "game/path.h"
 #include "gfx/sprite.h"
@@ -128,7 +130,16 @@ void Pet::buildFrames() {
     for (int v = 0; v < 5; ++v) {
         Sprite s(kSprite, kSprite);
         drawCat(s, v);
-        frames_[v].assign(s.pixels(), s.pixels() + kSprite * kSprite);
+        freeLarge(frames_[v]);
+        frames_[v] = static_cast<uint16_t*>(allocLarge(static_cast<size_t>(kSprite) * kSprite * sizeof(uint16_t)));
+        if (frames_[v]) std::memcpy(frames_[v], s.pixels(), static_cast<size_t>(kSprite) * kSprite * sizeof(uint16_t));
+    }
+}
+
+Pet::~Pet() {
+    for (int v = 0; v < 5; ++v) {
+        freeLarge(frames_[v]);
+        frames_[v] = nullptr;
     }
 }
 
@@ -156,11 +167,10 @@ void Pet::placeAt(Point feet) {
 void Pet::update(float dt, const Room& room) {
     dt = std::min(dt, 0.1f);
 
-    needs_.hunger = std::max(0.0f, needs_.hunger - 0.050f * dt);
-    needs_.energy = std::max(0.0f, needs_.energy - 0.035f * dt);
-    needs_.hygiene = std::max(0.0f, needs_.hygiene - 0.020f * dt);
-    needs_.fun = std::max(0.0f, needs_.fun - 0.045f * dt);
-    needs_.affection = std::max(0.0f, needs_.affection - 0.030f * dt);
+    // Needs are authoritative on the server (LocalServer). Pet never mutates
+    // them here: it only runs the FSM and reports completed actions. Sleeping
+    // recovery is applied by the server (LocalServer::tick) so the client can
+    // never overwrite it.
 
     blinkTimer_ -= dt;
     if (blinkTimer_ <= 0.0f) {
@@ -185,8 +195,9 @@ void Pet::update(float dt, const Room& room) {
             break;
         case PetState::Sleeping:
             sleepTimer_ -= dt;
-            needs_.energy = std::min(100.0f, needs_.energy + 1.1f * dt);
             animTime_ += dt;
+            // Energy is recovered by the server while asleep (see
+            // LocalServer::tick). Pet only mirrors it, so nothing to add here.
             if (sleepTimer_ <= 0.0f || needs_.energy >= 96.0f) {
                 state_ = PetState::Idle;
                 idleTimer_ = 1.5f;
@@ -195,7 +206,9 @@ void Pet::update(float dt, const Room& room) {
         case PetState::Idle:
             animTime_ += dt;
             idleTimer_ -= dt;
-            if (needs_.energy < 10.0f) {
+            // With the hard minimum of 15 a need can never reach single digits,
+            // so "exhausted" means "sitting at the floor".
+            if (needs_.energy <= kNeedMin) {
                 state_ = PetState::Sleeping;
                 sleepTimer_ = 30.0f;
             } else if (idleTimer_ <= 0.0f) {
@@ -254,7 +267,7 @@ void Pet::cancel() {
 
 void Pet::adjustNeed(int index, float delta) {
     float& v = needs_[index];
-    v = std::clamp(v + delta, 0.0f, 100.0f);
+    v = std::clamp(v + delta, kNeedMin, kNeedMax);
 }
 
 void Pet::applyEffect(const std::string& action) {
@@ -324,13 +337,13 @@ void Pet::draw(Framebuffer& fb) const {
         frame = 1 + (static_cast<int>(animTime_ * 8.0f) & 1);
     }
 
-    const std::vector<uint16_t>& px = frames_[frame];
+    const uint16_t* px = frames_[frame];
     const int x = pos_.x - kHalf;
     const int y = pos_.y - kSprite;
     if (facingLeft_) {
-        fb.blitFlipX(px.data(), kSprite, kSprite, x, y, kTransparent);
+        fb.blitFlipX(px, kSprite, kSprite, x, y, kTransparent);
     } else {
-        fb.blit(px.data(), kSprite, kSprite, x, y, kTransparent);
+        fb.blit(px, kSprite, kSprite, x, y, kTransparent);
     }
 }
 

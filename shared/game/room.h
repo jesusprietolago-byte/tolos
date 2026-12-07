@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "core/types.h"
@@ -50,6 +51,15 @@ struct RoomDef {
 const RoomDef& roomDef(RoomId id);
 RoomId nextRoom(RoomId id);
 RoomId previousRoom(RoomId id);
+
+// Serialised room name used by saves and the server snapshot. Defined next to
+// RoomId so there is exactly one mapping between the enum and its slug.
+const char* roomSlug(RoomId id);
+
+// Resolves a stored slug back to a room. Unknown, empty or corrupted values
+// (older saves, hand-edited files) fall back to `fallback`, Living by default.
+RoomId roomIdFromSlug(const std::string& slug,
+                      RoomId fallback = RoomId::Living);
 
 // A single-screen room. The static layer is baked once into a framebuffer;
 // each frame only the dirty region is restored from it, which is what keeps

@@ -68,10 +68,16 @@ Toolchain lives under `.tools/` (gitignored): `w64devkit` (GCC 16.2) and
 
 1. No `delay()` in any loop. No network calls on the render task.
 2. No full-frame redraws. Use dirty rects and restore from the baked room layer.
+   The only exception is leaving the lock screen: every unlock path must request
+   one full repaint (`setLocked(false)`/`wake()`) because the lock screen
+   replaced the presented frame.
 3. No per-frame allocation in the render path.
 4. Server-authoritative state. Clients never write state directly.
 5. The pet never dies and never drops below 15 in any need, even when a device
-   is absent for weeks (lazy decay with 0.25 grace multiplier, 24 h cap).
+   is absent for weeks (lazy decay with 0.25 grace multiplier, 24 h cap). The
+   floor is enforced everywhere through `kNeedMin`/`clampNeeds()` in
+   `shared/game/needs.*`, including live decay, sleep, actions, debug tweaks,
+   sync and loaded saves.
 6. Original art only. No copyrighted characters.
 7. No soldering, no 3D printer, no self-hosted cloud.
 8. Touch-only controls. Only the onboard PWR button is physical.
@@ -82,14 +88,24 @@ Toolchain lives under `.tools/` (gitignored): `w64devkit` (GCC 16.2) and
 - RGB565 everywhere; magenta `0xF81F` is the transparency key.
 - Rooms are data: tile layers + furniture instances + collision grid + doors.
 - Needs are indexed 0..4: hunger, energy, hygiene, fun, affection.
+- A* navigates on 16 px tile centres (`walkableTile`), while `walkable()` is the
+  pixel test. Any pet destination must come from `nearestWalkable()`, which
+  guarantees both the pixel and its tile centre are walkable.
+- Reconnect order is load-bearing: `World::toggleOnline()` drains the offline
+  queue into the server **before** `syncFromServer()`. The server is authority
+  only after the offline intents are absorbed; syncing first drops their effects
+  and shows a needs jump. Action ids are idempotent, so drain retries are safe.
 - Actions: feed, sleep, wash, play, cuddle, eat, inspect.
-- Room slugs: living, bedroom, kitchen, garden.
+- Room slugs: living, bedroom, kitchen, garden. The save stores the slug and
+  `World` restores it on load; `roomSlug()`/`roomIdFromSlug()` in
+  `shared/game/room.*` are the only enum↔slug mapping. Unknown slugs fall back
+  to living.
 
 ## Definition of done for a change
 
 - `make` and `make test` both pass.
 - No new warnings in the changed files.
-- The visualizer still opens and renders at 30 FPS.
+- The visualizer still opens and renders at 30 FPS (measured, not constant).
 - If you changed rendering, regenerate a screenshot and check it.
 - If you changed sync/server, add or update a test in `tests/test_main.cpp`.
 - Update this file and `docs/` when architecture changes.
@@ -106,8 +122,13 @@ Phase A0 (visualizer + local game) in progress. Working today:
 - Fake local server with idempotent actions, monotonic cursor, save/load,
   away-decay.
 - Offline queue (in-memory), online toggle.
-- 59 host tests.
+- 751 checks.
 - Asset packer (PNG → 8-bit indexed .pak) with a self-test; format documented.
+- ESP32-S3 firmware now runs the shared game code (custom board `tolos_esp32s3`,
+  N16R8: 16 MB flash + 8 MB OPI PSRAM): `extra_script.py` compiles all of
+  `shared/`, PSRAM framebuffer, LittleFS persistence, 30 FPS loop with real FPS
+  and dirty-rect logging. No display/touch drivers yet. Verified pin table:
+  `docs/pins.md`.
 
 Next: .pak loader in C++, furniture placement, messages, activity feed,
 day/night tint, then Phase B multiplayer.

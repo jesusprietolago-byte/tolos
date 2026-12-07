@@ -31,7 +31,9 @@ public:
     void setLocked(bool locked);
     void debugWeakenPet();
     bool locked() const { return locked_; }
-    void wake() { locked_ = false; }
+    // Unlock path used by taps before anything else. It must repaint the whole
+    // screen because the lock screen replaced the last uploaded frame.
+    void wake();
 
     bool online() const { return online_; }
     bool debug() const { return debug_; }
@@ -48,6 +50,11 @@ public:
         frameMs_ = frameMs;
     }
 
+    // Last measured values handed in by the presenter. Exposed so tests can
+    // assert the stats are real measurements and not hard-coded constants.
+    float fps() const { return fps_; }
+    float frameMs() const { return frameMs_; }
+
     void saveNow();
 
 private:
@@ -58,6 +65,7 @@ private:
 
     void syncFromServer();
     void queueOrSend(const std::string& type);
+    void drainQueue();
     void drawHud(Framebuffer& fb);
     void drawToast(Framebuffer& fb);
     void drawDebug(Framebuffer& fb);

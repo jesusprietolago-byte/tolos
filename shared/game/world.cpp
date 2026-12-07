@@ -25,16 +25,6 @@ constexpr Rect kDebugRect{160, 70, 312, 128};
 
 const char* const kShortNeed[5] = {"HUN", "ENE", "HYG", "FUN", "AFF"};
 
-const char* roomSlug(RoomId id) {
-    switch (id) {
-        case RoomId::Living: return "living";
-        case RoomId::Bedroom: return "bedroom";
-        case RoomId::Kitchen: return "kitchen";
-        case RoomId::Garden: return "garden";
-    }
-    return "living";
-}
-
 uint16_t needColour(float v) {
     if (v >= 60.0f) return kGreen;
     if (v >= 30.0f) return kAmber;
@@ -52,20 +42,45 @@ void panel(Framebuffer& fb, const Rect& r) {
 World::World(std::string profile, std::string saveDir)
     : profile_(std::move(profile)),
       savePath_(saveDir + "/" + profile_ + ".sav"),
-      room_(std::make_unique<Room>(RoomId::Living)),
       roomLayer_(480, 320) {
     server_.configure(savePath_);
     server_.load();
+
+    // The saved slug is the only persisted hint, so resolve it to a valid room
+    // before building it. New saves (no file) keep the server's "living"
+    // default; unknown or corrupt values fall back to Living as well.
+    const RoomId savedRoom = roomIdFromSlug(server_.room());
+    room_ = std::make_unique<Room>(savedRoom);
+    // Keep the snapshot canonical: the room we actually built is the value the
+    // server will persist next time, so both sides cannot drift apart.
+    server_.setRoom(roomSlug(savedRoom));
+
     pet_.setNeeds(server_.needs());
-    pet_.placeAt({240, 220});
-    server_.setRoom(roomSlug(room_->id()));
+    pet_.placeAt(room_->nearestWalkable(240, 220));
     showToast(room_->name(), 1.8f);
 }
 
 void World::update(float dt) {
     animClock_ += dt;
 
-    server_.tick(dt);
+    // Exactly one authoritative needs update per frame. The pet FSM decides
+    // whether it is asleep; the server (single source of truth) decays every
+    // need and recovers energy only while that flag is set.
+    const bool asleep = pet_.state() == PetState::Sleeping;
+    server_.tick(dt, asleep);
+
+    // Reconcile before the FSM runs so sleep/wake decisions use authoritative
+    // values. Online the pet mirrors the server; offline it applies the same
+    // rules locally because no server write reaches it while disconnected.
+    if (online_) {
+        pet_.setNeeds(server_.needs());
+    } else {
+        pp::Needs n = pet_.needs();
+        pp::decayNeeds(n, dt);
+        if (asleep) pp::applySleepRecovery(n, dt);
+        pet_.setNeeds(n);
+    }
+
     pet_.update(dt, *room_);
 
     const std::string done = pet_.takeCompletedAction();
@@ -77,6 +92,11 @@ void World::update(float dt) {
         else if (done == "play") showToast("WHEE!", 1.4f);
         else if (done == "cuddle") showToast("PURR", 1.4f);
         else if (done == "eat") showToast("NIBBLE NIBBLE", 1.4f);
+
+        // The action effect was applied once, on the server (online). Re-read
+        // it so the mirror shows the authoritative value instead of a local
+        // copy that could double count.
+        if (online_) pet_.setNeeds(server_.needs());
     }
 
     syncTimer_ += dt;
@@ -89,14 +109,7 @@ void World::update(float dt) {
         drainTimer_ += dt;
         if (drainTimer_ >= 0.2f) {
             drainTimer_ = 0.0f;
-            const QueuedAction a = queue_.front();
-            const ActResult r = server_.act(a.id, a.type);
-            if (r.ok) {
-                queue_.pop_front();
-                lastMessage_ = "QUEUE DRAINED " + a.type;
-            } else {
-                lastMessage_ = "QUEUE ERROR " + r.code;
-            }
+            drainQueue();
         }
     } else {
         drainTimer_ = 0.0f;
@@ -195,8 +208,9 @@ void World::tap(int x, int y) {
         return;
     }
 
-    Point target{x, y};
-    if (!room_->walkable(x, y)) target = room_->nearestWalkable(x, y);
+    // nearestWalkable() guarantees the destination tile is reachable by A*;
+    // a raw pixel near a border or furniture corner is not enough.
+    Point target = room_->nearestWalkable(x, y);
     if (!pet_.moveTo(*room_, target)) showToast("NO PATH", 1.0f);
 }
 
@@ -246,11 +260,24 @@ void World::swipeRoom(int direction) {
 void World::toggleOnline() {
     online_ = !online_;
     if (online_) {
+        // Reconnect order matters: the server must absorb the intents made
+        // while offline *before* it becomes the authority again. Syncing first
+        // mirrored the pre-action needs and produced the visible jump; draining
+        // first keeps the effects and needs stable across the reconnect.
+        drainQueue();
         syncFromServer();
         showToast("ONLINE", 1.2f);
     } else {
         showToast("OFFLINE", 1.2f);
     }
+}
+
+void World::wake() {
+    // The lock screen is painted straight into the presented frame, so the
+    // backbuffer no longer holds the room. Unlocking must therefore request a
+    // full repaint; setLocked(false) already owns that rule, so route through
+    // it instead of duplicating the flag handling.
+    if (locked_) setLocked(false);
 }
 
 void World::setLocked(bool locked) {
@@ -266,13 +293,32 @@ void World::setLocked(bool locked) {
 void World::saveNow() { server_.save(); }
 
 void World::debugWeakenPet() {
-    for (int i = 0; i < 5; ++i) pet_.adjustNeed(i, -30.0f);
+    for (int i = 0; i < 5; ++i) {
+        pet_.adjustNeed(i, -30.0f);
+        server_.adjustNeed(i, -30.0f);
+    }
     showToast("NEEDS -30", 1.0f);
 }
 
 void World::syncFromServer() {
     pet_.setNeeds(server_.needs());
     lastMessage_ = "SYNC OK SEQ " + std::to_string(server_.seq());
+}
+
+void World::drainQueue() {
+    // Apply the offline intents to the authoritative server, oldest first. The
+    // action ids make replays idempotent, so a partially drained queue can be
+    // retried without applying an effect twice.
+    while (!queue_.empty()) {
+        const QueuedAction a = queue_.front();
+        const ActResult r = server_.act(a.id, a.type);
+        if (!r.ok) {
+            lastMessage_ = "QUEUE ERROR " + r.code;
+            return;
+        }
+        queue_.pop_front();
+        lastMessage_ = "QUEUE DRAINED " + a.type;
+    }
 }
 
 void World::queueOrSend(const std::string& type) {
@@ -298,7 +344,8 @@ void World::queueOrSend(const std::string& type) {
 
 std::string World::nextActionId() {
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "%s-%u", profile_.c_str(), ++actionCounter_);
+    std::snprintf(buf, sizeof(buf), "%s-%u", profile_.c_str(),
+                  static_cast<unsigned>(++actionCounter_));
     return buf;
 }
 

@@ -172,6 +172,10 @@ void Pet::update(float dt, const Room& room) {
     // recovery is applied by the server (LocalServer::tick) so the client can
     // never overwrite it.
 
+    // The cooldown ticks in every state; it only gates re-entry into sleep
+    // (see the Idle case), never the wake itself.
+    sleepCooldown_ = std::max(0.0f, sleepCooldown_ - dt);
+
     blinkTimer_ -= dt;
     if (blinkTimer_ <= 0.0f) {
         blink_ = !blink_;
@@ -197,9 +201,16 @@ void Pet::update(float dt, const Room& room) {
             sleepTimer_ -= dt;
             animTime_ += dt;
             // Energy is recovered by the server while asleep (see
-            // LocalServer::tick). Pet only mirrors it, so nothing to add here.
-            if (sleepTimer_ <= 0.0f || needs_.energy >= 96.0f) {
+            // LocalServer::tick); Pet only mirrors it, so nothing to add here.
+            //
+            // Normal wake: energy reaches kSleepWakeEnergy. The safety cap is a
+            // fallback for a stalled or misconfigured recovery: the pet still
+            // wakes, keeps whatever energy it has, and rests through
+            // kSleepCooldown before it may sleep again (see the Idle case).
+            if (needs_.energy >= kSleepWakeEnergy || sleepTimer_ <= 0.0f) {
                 state_ = PetState::Idle;
+                sleepTimer_ = 0.0f;
+                sleepCooldown_ = kSleepCooldown;
                 idleTimer_ = 1.5f;
             }
             break;
@@ -207,10 +218,12 @@ void Pet::update(float dt, const Room& room) {
             animTime_ += dt;
             idleTimer_ -= dt;
             // With the hard minimum of 15 a need can never reach single digits,
-            // so "exhausted" means "sitting at the floor".
-            if (needs_.energy <= kNeedMin) {
+            // so "exhausted" means "sitting at the floor". The cooldown prevents
+            // an immediate sleep/wake ping-pong if the safety cap fired before
+            // the energy threshold was reached.
+            if (needs_.energy <= kNeedMin && sleepCooldown_ <= 0.0f) {
                 state_ = PetState::Sleeping;
-                sleepTimer_ = 30.0f;
+                sleepTimer_ = kSleepSafetyCap;
             } else if (idleTimer_ <= 0.0f) {
                 chooseIdleActivity(room);
             }
@@ -279,6 +292,14 @@ void Pet::sleepNow(float seconds) {
     sleepTimer_ = seconds;
     path_.clear();
     action_.clear();
+}
+
+void Pet::wake() {
+    if (state_ != PetState::Sleeping) return;
+    state_ = PetState::Idle;
+    sleepTimer_ = 0.0f;
+    sleepCooldown_ = kSleepCooldown;
+    idleTimer_ = 1.5f;
 }
 
 const char* Pet::mood() const {

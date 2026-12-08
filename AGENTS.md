@@ -88,6 +88,16 @@ Toolchain lives under `.tools/` (gitignored): `w64devkit` (GCC 16.2) and
 - RGB565 everywhere; magenta `0xF81F` is the transparency key.
 - Rooms are data: tile layers + furniture instances + collision grid + doors.
 - Needs are indexed 0..4: hunger, energy, hygiene, fun, affection.
+- Needs advance through exactly one function, `advanceNeeds(n, dt, asleep)` in
+  `shared/game/needs.*` (decay always, plus sleep recovery when asleep). Both
+  `LocalServer::tick` (online authority and the offline shadow) and the offline
+  branch of `World::update` call it; never duplicate the rule.
+- Sleep contract: the pet enters sleep only at `kNeedMin`, recovers energy at
+  `kSleepRecovery` while the other four needs keep decaying, and wakes on
+  reaching `kSleepWakeEnergy` (96). `kSleepSafetyCap` (180 s) is a pure fallback
+  for a stalled recovery; after any wake `kSleepCooldown` (10 s) blocks an
+  immediate re-entry. A direct tap on a sleeping pet wakes it through
+  `Pet::wake()` before the cuddle effect, so the effect applies exactly once.
 - A* navigates on 16 px tile centres (`walkableTile`), while `walkable()` is the
   pixel test. Any pet destination must come from `nearestWalkable()`, which
   guarantees both the pixel and its tile centre are walkable.
@@ -122,7 +132,7 @@ Phase A0 (visualizer + local game) in progress. Working today:
 - Fake local server with idempotent actions, monotonic cursor, save/load,
   away-decay.
 - Offline queue (in-memory), online toggle.
-- 751 checks.
+- 2564 checks.
 - Asset packer (PNG → 8-bit indexed .pak) with a self-test; format documented.
 - ESP32-S3 firmware now runs the shared game code (custom board `tolos_esp32s3`,
   N16R8: 16 MB flash + 8 MB OPI PSRAM): `extra_script.py` compiles all of

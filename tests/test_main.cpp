@@ -1399,6 +1399,640 @@ void testReconnectQueue(const std::string& dir) {
     std::filesystem::remove_all(base, ec);
 }
 
+// A1.3 (P1): advanceNeeds() is the single implementation of the per-frame rule.
+// LocalServer::tick (online authority + offline shadow) and the offline World
+// path both call it, so the two mirrored states cannot drift.
+void writeSleepSave(const std::string& dir, const std::string& profile, float energy,
+                    float other) {
+    std::ofstream out(dir + "/" + profile + ".sav");
+    out << "seq=4\nevents=4\nroom=living\n";
+    out << "hunger=" << other << "\nenergy=" << energy << "\nhygiene=" << other
+        << "\nfun=" << other << "\naffection=" << other << "\nsaved_at=0\n";
+}
+
+void testNeedsAdvanceCentralised() {
+    // 1: the helper is exactly decayNeeds() + applySleepRecovery() in that order.
+    {
+        pp::Needs a;
+        a.hunger = 40.0f;
+        a.energy = 20.0f;
+        a.hygiene = 30.0f;
+        a.fun = 50.0f;
+        a.affection = 60.0f;
+        pp::Needs b = a;
+        pp::advanceNeeds(a, 1.0f, true);
+        pp::decayNeeds(b, 1.0f);
+        pp::applySleepRecovery(b, 1.0f);
+        for (int i = 0; i < 5; ++i) CHECK_NEAR(a[i], b[i], 1e-6f);
+        CHECK_NEAR(a.energy, 21.065f, 0.001f);  // +1.1 recovery -0.035 decay
+
+        pp::Needs c;
+        c.energy = 22.0f;
+        pp::Needs d = c;
+        pp::advanceNeeds(c, 2.0f, false);
+        pp::decayNeeds(d, 2.0f);
+        for (int i = 0; i < 5; ++i) CHECK_NEAR(c[i], d[i], 1e-6f);
+        CHECK_NEAR(c.energy, 22.0f - 0.07f, 0.001f);
+    }
+
+    // 2: dt <= 0 is a no-op, like the underlying functions.
+    {
+        pp::Needs n;
+        n.hunger = 50.0f;
+        n.energy = 50.0f;
+        const pp::Needs before = n;
+        pp::advanceNeeds(n, 0.0f, true);
+        pp::advanceNeeds(n, -1.0f, true);
+        for (int i = 0; i < 5; ++i) CHECK_NEAR(n[i], before[i], 1e-6f);
+    }
+}
+
+void testSleepParity(const std::string& dir) {
+    const std::string base = dir + "/sleepparity";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    writeSleepSave(base, "par_on", pp::kNeedMin, 60.0f);
+    writeSleepSave(base, "par_off", pp::kNeedMin, 60.0f);
+
+    pp::World on("par_on", base);
+    pp::World off("par_off", base);
+    off.toggleOnline();
+    CHECK(on.online());
+    CHECK(!off.online());
+    for (int i = 0; i < 5; ++i)
+        CHECK_NEAR(on.pet().needs()[i], off.pet().needs()[i], 1e-6f);
+
+    int sleepingSamples = 0;
+    for (int s = 1; s <= 80; ++s) {
+        for (int f = 0; f < 30; ++f) {
+            on.update(1.0f / 30.0f);
+            off.update(1.0f / 30.0f);
+        }
+        for (int i = 0; i < 5; ++i)
+            CHECK_NEAR(on.pet().needs()[i], off.pet().needs()[i], 1e-4f);
+        CHECK(on.pet().state() == off.pet().state());
+        if (on.pet().state() == pp::PetState::Sleeping) {
+            ++sleepingSamples;
+            // With no pending offline action, the shadow and the pet mirror the
+            // same advance rule and must stay equal.
+            if (off.queueSize() == 0)
+                CHECK_NEAR(off.pet().needs().energy, off.server().needs().energy, 1e-4f);
+        }
+    }
+    CHECK(sleepingSamples > 0);
+    std::filesystem::remove_all(base, ec);
+}
+
+// A1.3 (P2): full offline sleep/wake cycle. The pet enters sleep at the floor,
+// recovers energy progressively, keeps decaying the other four needs, wakes on
+// kSleepWakeEnergy (not on the old 30 s timer) and does not bounce back.
+void testOfflineSleepCycle(const std::string& dir) {
+    const std::string base = dir + "/sleepcycle";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    writeSleepSave(base, "cyc_off", pp::kNeedMin, 60.0f);
+
+    pp::World w("cyc_off", base);
+    w.toggleOnline();
+    CHECK(!w.online());
+
+    w.update(1.0f / 30.0f);
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+    CHECK_NEAR(w.pet().needs().energy, pp::kNeedMin, 1e-3f);  // entry frame: no recovery
+
+    for (int f = 0; f < 299; ++f) w.update(1.0f / 30.0f);  // t = 10 s
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+    CHECK_NEAR(w.pet().needs().energy, 25.6145f, 0.02f);  // 15 + 1.065 * 9.9667
+    CHECK_NEAR(w.pet().needs().hunger, 59.50f, 0.02f);
+    CHECK_NEAR(w.pet().needs().hygiene, 59.80f, 0.02f);
+    CHECK_NEAR(w.pet().needs().fun, 59.55f, 0.02f);
+    CHECK_NEAR(w.pet().needs().affection, 59.70f, 0.02f);
+
+    int frames = 300;
+    bool woke = false;
+    float wakeEnergy = 0.0f;
+    for (int f = 0; f < 2200 && !woke; ++f) {
+        w.update(1.0f / 30.0f);
+        ++frames;
+        if (w.pet().state() == pp::PetState::Idle) {
+            woke = true;
+            wakeEnergy = w.pet().needs().energy;
+        }
+    }
+    const float slept = static_cast<float>(frames) / 30.0f;
+    CHECK(woke);
+    CHECK(frames >= 2270 && frames <= 2300);  // ~76.1 s, not 30 s
+    CHECK(wakeEnergy >= pp::kSleepWakeEnergy - 0.001f);
+    CHECK(wakeEnergy <= pp::kSleepWakeEnergy + 0.2f);
+    CHECK_NEAR(w.pet().needs().hunger, 60.0f - 0.050f * slept, 0.05f);
+    CHECK_NEAR(w.pet().needs().hygiene, 60.0f - 0.020f * slept, 0.05f);
+    CHECK_NEAR(w.pet().needs().fun, 60.0f - 0.045f * slept, 0.05f);
+    CHECK_NEAR(w.pet().needs().affection, 60.0f - 0.030f * slept, 0.05f);
+
+    // No immediate re-sleep while the energy is still high.
+    for (int f = 0; f < 10; ++f) w.update(1.0f / 30.0f);
+    CHECK(w.pet().state() != pp::PetState::Sleeping);
+
+    // With no pending action the offline shadow and the pet must agree.
+    CHECK(w.queueSize() == 0);
+    for (int i = 0; i < 5; ++i)
+        CHECK_NEAR(w.pet().needs()[i], w.server().needs()[i], 1e-4f);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(w.pet().needs()[i] >= pp::kNeedMin - 1e-4f);
+        CHECK(w.pet().needs()[i] <= pp::kNeedMax + 1e-4f);
+    }
+    std::filesystem::remove_all(base, ec);
+}
+
+// A1.3 (P2): the wake condition is the energy threshold, and it behaves the
+// same when the server mirrors the recovery and when the client advances it
+// itself (offline).
+void testSleepWakeByEnergy() {
+    pp::Room room(pp::RoomId::Living);
+    pp::Needs base;
+    base.hunger = base.hygiene = base.fun = base.affection = 60.0f;
+    base.energy = 95.0f;
+
+    const auto run = [&room, &base](bool mirrored, int& outFrames, float& outEnergy) {
+        pp::Pet pet;
+        pet.setNeeds(base);
+        pet.sleepNow(pp::kSleepSafetyCap);
+        pp::LocalServer server;
+        server.setNeeds(base);
+        pp::Needs local = base;
+        int frames = 0;
+        while (pet.state() == pp::PetState::Sleeping && frames < 120) {
+            if (mirrored) {
+                server.tick(1.0f / 30.0f, true);
+                pet.setNeeds(server.needs());
+            } else {
+                pp::advanceNeeds(local, 1.0f / 30.0f, true);
+                pet.setNeeds(local);
+            }
+            pet.update(1.0f / 30.0f, room);
+            ++frames;
+        }
+        outFrames = frames;
+        outEnergy = pet.needs().energy;
+    };
+
+    int mirroredFrames = 0, localFrames = 0;
+    float mirroredEnergy = 0.0f, localEnergy = 0.0f;
+    run(true, mirroredFrames, mirroredEnergy);
+    run(false, localFrames, localEnergy);
+
+    CHECK(mirroredFrames >= 27 && mirroredFrames <= 31);  // ~0.94 s from 95
+    CHECK(mirroredEnergy >= pp::kSleepWakeEnergy - 0.001f);
+    CHECK(mirroredEnergy <= pp::kSleepWakeEnergy + 0.2f);
+    CHECK(localFrames == mirroredFrames);
+    CHECK_NEAR(localEnergy, mirroredEnergy, 1e-4f);
+}
+
+// A1.3 (P2): fallback when the safety cap expires before kSleepWakeEnergy. The
+// pet wakes with the energy it has, and the cooldown stops an immediate
+// sleep/wake ping-pong even though it is still at the floor.
+void testSleepSafetyFallback() {
+    pp::Room room(pp::RoomId::Living);
+    pp::Pet pet;
+    pp::Needs n;
+    n.hunger = n.hygiene = n.fun = n.affection = 60.0f;
+    n.energy = pp::kNeedMin;
+    pet.setNeeds(n);
+    pet.sleepNow(pp::kSleepSafetyCap);
+
+    const int capFrames = static_cast<int>(pp::kSleepSafetyCap * 30.0f);
+    int frames = 0;
+    while (pet.state() == pp::PetState::Sleeping && frames < capFrames + 60) {
+        // Deliberately no needs advance: simulates a stalled recovery, so the
+        // energy threshold can never be reached.
+        pet.update(1.0f / 30.0f, room);
+        ++frames;
+    }
+    CHECK(pet.state() != pp::PetState::Sleeping);
+    CHECK(frames >= capFrames - 2 && frames <= capFrames + 2);  // safety cap fired
+    CHECK_NEAR(pet.needs().energy, pp::kNeedMin, 1e-3f);
+
+    // Cooldown: the very next frame would normally re-enter sleep (energy is at
+    // the floor), but it must stay awake.
+    pet.update(1.0f / 30.0f, room);
+    CHECK(pet.state() != pp::PetState::Sleeping);
+
+    // During the whole cooldown the sleeping state must not come back.
+    for (int f = 0; f < 260; ++f) {  // ~8.7 s
+        pet.update(1.0f / 30.0f, room);
+        CHECK(pet.state() != pp::PetState::Sleeping);
+    }
+    for (int i = 0; i < 5; ++i) CHECK(pet.needs()[i] >= pp::kNeedMin - 1e-4f);
+}
+
+// A1.3 (P3): direct interaction wakes the sleeping pet and the effect is
+// applied exactly once, in both tap and long-press paths.
+void testTapWakesSleepingPet(const std::string& dir) {
+    const std::string base = dir + "/tapwake";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+
+    for (int path = 0; path < 2; ++path) {
+        const std::string profile = path == 0 ? "tapwake_a" : "tapwake_b";
+        writeSleepSave(base, profile, pp::kNeedMin, 60.0f);
+        pp::World w(profile, base);
+        w.toggleOnline();
+        w.update(1.0f / 30.0f);
+        CHECK(w.pet().state() == pp::PetState::Sleeping);
+
+        const float fun0 = w.pet().needs().fun;
+        const float aff0 = w.pet().needs().affection;
+        const int seq0 = w.server().seq();
+        const int events0 = w.server().eventCount();
+        const pp::Point pos = w.pet().position();
+        if (path == 0) w.tap(pos.x, pos.y);
+        else w.longPress(pos.x, pos.y);
+
+        CHECK(w.pet().state() != pp::PetState::Sleeping);
+        CHECK(w.queueSize() == 1);
+        CHECK(w.server().seq() == seq0);  // offline: not sent yet
+        CHECK_NEAR(w.pet().needs().fun, fun0 + 8.0f, 1e-3f);
+        CHECK_NEAR(w.pet().needs().affection, aff0 + 32.0f, 1e-3f);
+
+        // Exactly once: further frames and the reconnect do not apply it again.
+        for (int f = 0; f < 5; ++f) w.update(1.0f / 30.0f);
+        CHECK(w.pet().state() != pp::PetState::Sleeping);  // cooldown blocks re-entry
+        CHECK(w.queueSize() == 1);
+        CHECK_NEAR(w.pet().needs().fun, fun0 + 8.0f, 0.01f);
+
+        w.toggleOnline();
+        CHECK(w.queueSize() == 0);
+        CHECK(w.server().seq() == seq0 + 1);
+        CHECK(w.server().eventCount() == events0 + 1);
+        CHECK_NEAR(w.server().needs().fun, fun0 + 8.0f, 0.01f);
+        CHECK_NEAR(w.server().needs().affection, aff0 + 32.0f, 0.01f);
+    }
+
+    std::filesystem::remove_all(base, ec);
+}
+
+// A1.3 (P2): reconnect while asleep must not wake the pet, must not jump the
+// needs, and must preserve the sleep timeline up to the energy threshold.
+void testReconnectDuringSleep(const std::string& dir) {
+    const std::string base = dir + "/rcsleep";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    writeSleepSave(base, "rcsleep", pp::kNeedMin, 60.0f);
+
+    pp::World w("rcsleep", base);
+    w.toggleOnline();
+    CHECK(!w.online());
+
+    // Queue a cuddle while still awake at the floor (tapping a sleeper now wakes
+    // it, which is the P3 behaviour, so the queue is filled before sleeping).
+    const float fun0 = w.pet().needs().fun;
+    const float aff0 = w.pet().needs().affection;
+    w.tap(w.pet().position().x, w.pet().position().y);
+    CHECK(w.queueSize() == 1);
+    CHECK_NEAR(w.pet().needs().fun, fun0 + 8.0f, 1e-3f);
+    CHECK_NEAR(w.pet().needs().affection, aff0 + 32.0f, 1e-3f);
+
+    w.update(1.0f / 30.0f);
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+    for (int f = 0; f < 299; ++f) w.update(1.0f / 30.0f);  // 10 s asleep
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+
+    const pp::Needs offline = w.pet().needs();
+    const int seq0 = w.server().seq();
+    const int events0 = w.server().eventCount();
+    w.toggleOnline();
+    CHECK(w.online());
+    CHECK(w.queueSize() == 0);
+    CHECK(w.server().seq() == seq0 + 1);
+    CHECK(w.server().eventCount() == events0 + 1);
+    CHECK(w.pet().state() == pp::PetState::Sleeping);  // reconnect does not wake
+    // No jump: the drain reproduces the queued effect. The remaining difference
+    // is float32 rounding only, because the pet adds the effect before 10 s of
+    // decay and the server after (different magnitudes in the same sum), so the
+    // tolerance is 1e-2 instead of the exact-equality 1e-4. Nothing semantic
+    // may differ beyond that.
+    for (int i = 0; i < 5; ++i) CHECK_NEAR(w.pet().needs()[i], offline[i], 1e-2f);
+    CHECK_NEAR(w.server().needs().fun, offline.fun, 1e-2f);
+    CHECK_NEAR(w.server().needs().affection, offline.affection, 1e-2f);
+
+    // Online the wake still happens at the energy threshold, not at 30 s.
+    int frames = 300;
+    while (w.pet().state() == pp::PetState::Sleeping && frames < 2400) {
+        w.update(1.0f / 30.0f);
+        ++frames;
+    }
+    CHECK(w.pet().state() != pp::PetState::Sleeping);
+    CHECK(frames >= 2270 && frames <= 2300);
+    CHECK(w.pet().needs().energy >= pp::kSleepWakeEnergy - 0.001f);
+
+    std::filesystem::remove_all(base, ec);
+}
+
+// A1.3 (P2): repeated online/offline toggles mid-sleep must not duplicate
+// recovery, reset the sleep timer or move the needs.
+void testRepeatedReconnectWhileAsleep(const std::string& dir) {
+    const std::string base = dir + "/rcsleep2";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    writeSleepSave(base, "rcsleep2", pp::kNeedMin, 60.0f);
+
+    pp::World w("rcsleep2", base);
+    w.toggleOnline();
+    w.update(1.0f / 30.0f);
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+    for (int f = 0; f < 149; ++f) w.update(1.0f / 30.0f);  // 5 s
+
+    const int seq0 = w.server().seq();
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        const pp::Needs before = w.pet().needs();
+        w.toggleOnline();  // online
+        CHECK(w.pet().state() == pp::PetState::Sleeping);
+        for (int i = 0; i < 5; ++i)
+            CHECK_NEAR(w.pet().needs()[i], before[i], 1e-4f);  // no jump at sync
+        for (int f = 0; f < 60; ++f) w.update(1.0f / 30.0f);   // 2 s online
+        w.toggleOnline();  // offline
+        CHECK(w.pet().state() == pp::PetState::Sleeping);
+        for (int f = 0; f < 60; ++f) w.update(1.0f / 30.0f);   // 2 s offline
+    }
+    CHECK(w.pet().state() == pp::PetState::Sleeping);  // ~17 s of a ~76 s sleep
+    CHECK(w.server().seq() == seq0);                   // no actions, no duplicates
+    CHECK(w.server().eventCount() == 0 || w.server().eventCount() == seq0);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(w.pet().needs()[i] >= pp::kNeedMin - 1e-4f);
+        CHECK(w.pet().needs()[i] <= pp::kNeedMax + 1e-4f);
+    }
+
+    // The sleep continues and still wakes on energy, not on a reset timer.
+    int frames = 150 + 6 * 60;
+    while (w.pet().state() == pp::PetState::Sleeping && frames < 2400) {
+        w.update(1.0f / 30.0f);
+        ++frames;
+    }
+    CHECK(w.pet().state() != pp::PetState::Sleeping);
+    CHECK(w.pet().needs().energy >= pp::kSleepWakeEnergy - 0.001f);
+
+    std::filesystem::remove_all(base, ec);
+}
+
+// A1.3: offline replay conservation. The queued action is applied exactly once
+// on reconnect, the pet does not jump and the server converges to the pet.
+void testOfflineReplayConservation(const std::string& dir) {
+    const std::string base = dir + "/replaycons";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    writeSleepSave(base, "replaycons", pp::kNeedMin, 60.0f);
+
+    pp::World w("replaycons", base);
+    w.toggleOnline();
+    w.tap(w.pet().position().x, w.pet().position().y);  // queue one cuddle
+    CHECK(w.queueSize() == 1);
+    w.update(1.0f / 30.0f);
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+    for (int f = 0; f < 299; ++f) w.update(1.0f / 30.0f);
+
+    const pp::Needs predicted = w.pet().needs();
+    const int seq0 = w.server().seq();
+    const int events0 = w.server().eventCount();
+
+    w.toggleOnline();
+    CHECK(w.queueSize() == 0);
+    CHECK(w.server().seq() == seq0 + 1);
+    CHECK(w.server().eventCount() == events0 + 1);
+    // Same float32 rounding allowance as testReconnectDuringSleep: the effect
+    // is replayed at drain time on a different magnitude path.
+    for (int i = 0; i < 5; ++i) {
+        CHECK_NEAR(w.pet().needs()[i], predicted[i], 1e-2f);      // no jump
+        CHECK_NEAR(w.server().needs()[i], predicted[i], 1e-2f);   // converged
+    }
+
+    // A second reconnect does not replay it again.
+    w.toggleOnline();  // offline
+    w.toggleOnline();  // online
+    CHECK(w.server().seq() == seq0 + 1);
+    CHECK(w.server().eventCount() == events0 + 1);
+    for (int i = 0; i < 5; ++i) CHECK_NEAR(w.pet().needs()[i], predicted[i], 1e-2f);
+
+    std::filesystem::remove_all(base, ec);
+}
+
+// A1.3 (P2): entry boundary and the bounds invariant around the sleep states.
+void testSleepEntryBoundary() {
+    pp::Room room(pp::RoomId::Living);
+
+    // 1: exactly at the floor enters sleep.
+    {
+        pp::Pet pet;
+        pp::Needs n;
+        n.hunger = n.hygiene = n.fun = n.affection = 60.0f;
+        n.energy = pp::kNeedMin;
+        pet.setNeeds(n);
+        pet.placeAt({240, 220});
+        pet.update(1.0f / 30.0f, room);
+        CHECK(pet.state() == pp::PetState::Sleeping);
+    }
+
+    // 2: just above the floor does not.
+    {
+        pp::Pet pet;
+        pp::Needs n;
+        n.hunger = n.hygiene = n.fun = n.affection = 60.0f;
+        n.energy = pp::kNeedMin + 0.01f;
+        pet.setNeeds(n);
+        pet.placeAt({240, 220});
+        pet.update(1.0f / 30.0f, room);
+        CHECK(pet.state() != pp::PetState::Sleeping);
+    }
+
+    // 3: at/above the wake threshold the pet never stays asleep.
+    for (float e : {pp::kSleepWakeEnergy, pp::kNeedMax}) {
+        pp::Pet pet;
+        pp::Needs n;
+        n.hunger = n.hygiene = n.fun = n.affection = 60.0f;
+        n.energy = e;
+        pet.setNeeds(n);
+        pet.placeAt({240, 220});
+        pet.sleepNow(pp::kSleepSafetyCap);
+        pet.update(1.0f / 30.0f, room);
+        CHECK(pet.state() != pp::PetState::Sleeping);
+        CHECK(pet.needs().energy <= pp::kNeedMax + 1e-4f);
+    }
+
+    // 4: a long sleep never leaves the bounds.
+    {
+        pp::Pet pet;
+        pp::Needs n;
+        n.hunger = n.hygiene = n.fun = n.affection = pp::kNeedMax;
+        n.energy = pp::kNeedMin;
+        pet.setNeeds(n);
+        pet.placeAt({240, 220});
+        pp::Needs local = n;
+        for (int f = 0; f < 2400; ++f) {
+            pp::advanceNeeds(local, 1.0f / 30.0f,
+                             pet.state() == pp::PetState::Sleeping);
+            pet.setNeeds(local);
+            pet.update(1.0f / 30.0f, room);
+            // Sample the bounds invariant once per simulated second instead of
+            // every frame: the arithmetic is identical, this just keeps the
+            // check count proportional to the interesting boundaries.
+            if (f % 30 != 29) continue;
+            for (int i = 0; i < 5; ++i) {
+                CHECK(pet.needs()[i] >= pp::kNeedMin - 1e-4f);
+                CHECK(pet.needs()[i] <= pp::kNeedMax + 1e-4f);
+            }
+        }
+        for (int i = 0; i < 5; ++i) {
+            CHECK(pet.needs()[i] >= pp::kNeedMin - 1e-4f);
+            CHECK(pet.needs()[i] <= pp::kNeedMax + 1e-4f);
+        }
+    }
+}
+
+// A1.4 (Codex review, test 1): the sleep cooldown boundary is exact. A pet
+// woken at the energy floor cannot sleep again until the 10 s cooldown has
+// fully elapsed, and it does sleep again on the very first frame where the
+// cooldown is over and the energy is still at the floor.
+void testSleepCooldownBoundary() {
+    // Garden has no "sleep" furniture, so even if the FSM wandered it could not
+    // end the scenario with the +42 sleep action. The pet is kept idle anyway
+    // (see cancel() below) to make the boundary frame deterministic.
+    pp::Room room(pp::RoomId::Garden);
+    pp::Pet pet;
+    pp::Needs n;
+    n.hunger = n.hygiene = n.fun = n.affection = 60.0f;
+    n.energy = pp::kNeedMin;
+    pet.setNeeds(n);
+    pet.placeAt({240, 220});
+    pet.sleepNow(pp::kSleepSafetyCap);
+    CHECK(pet.state() == pp::PetState::Sleeping);
+
+    // Awaken through the same API the touch interaction uses. Waking must not
+    // touch the needs: the energy stays at the floor.
+    pet.wake();
+    CHECK(pet.state() == pp::PetState::Idle);
+    CHECK_NEAR(pet.needs().energy, pp::kNeedMin, 1e-6f);
+
+    const float dt = 1.0f / 30.0f;
+    pp::Needs local = pet.needs();
+
+    // 299 frames = 9.9667 s of the 10 s cooldown: never allowed back to sleep.
+    // cancel() keeps the FSM idle so the only variable under test is the
+    // cooldown, not wherever an autonomous wander happens to be by then.
+    for (int f = 1; f < 300; ++f) {
+        pet.cancel();
+        pp::advanceNeeds(local, dt, false);  // awake: decay only
+        pet.setNeeds(local);
+        pet.update(dt, room);
+        CHECK(pet.state() != pp::PetState::Sleeping);
+        if (f == 1 || f == 150 || f == 299)
+            CHECK_NEAR(pet.needs().energy, pp::kNeedMin, 1e-4f);
+    }
+    // Frame 299: the last frame before the boundary.
+    CHECK(pet.state() == pp::PetState::Idle);
+    CHECK_NEAR(pet.needs().energy, pp::kNeedMin, 1e-4f);
+
+    // Frame 300 = exactly 10.0 s: the cooldown has expired and the energy is
+    // still at the floor, so the pet must enter sleep again on this frame.
+    pet.cancel();
+    pp::advanceNeeds(local, dt, false);
+    pet.setNeeds(local);
+    pet.update(dt, room);
+    CHECK(pet.state() == pp::PetState::Sleeping);
+    CHECK_NEAR(pet.needs().energy, pp::kNeedMin, 1e-4f);
+
+    // And it really is asleep: from the next frame the energy recovers.
+    for (int f = 0; f < 5; ++f) {
+        pp::advanceNeeds(local, dt, true);
+        pet.setNeeds(local);
+        pet.update(dt, room);
+    }
+    CHECK(pet.state() == pp::PetState::Sleeping);
+    CHECK(pet.needs().energy > pp::kNeedMin + 0.1f);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(pet.needs()[i] >= pp::kNeedMin - 1e-4f);
+        CHECK(pet.needs()[i] <= pp::kNeedMax + 1e-4f);
+    }
+}
+
+// A1.4 (Codex review, test 2): a direct tap wakes the pet without touching its
+// energy; the frame after the wake applies normal decay only (no sleep
+// recovery); the cuddle lands exactly once, and reconnect/replay never applies
+// it a second time.
+void testDirectInteractionPreservesEnergy(const std::string& dir) {
+    const std::string base = dir + "/tapenergy";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    writeSleepSave(base, "tapenergy", pp::kNeedMin, 60.0f);
+
+    pp::World w("tapenergy", base);
+    w.toggleOnline();
+    CHECK(!w.online());
+
+    const float dt = 1.0f / 30.0f;
+    w.update(dt);
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+    CHECK_NEAR(w.pet().needs().energy, pp::kNeedMin, 1e-3f);
+
+    // 5 s of sleep: energy has recovered progressively, so a reset to the floor
+    // by the tap would be visible.
+    for (int f = 0; f < 149; ++f) w.update(dt);
+    CHECK(w.pet().state() == pp::PetState::Sleeping);
+    const pp::Needs before = w.pet().needs();
+    CHECK(before.energy > pp::kNeedMin + 4.0f);  // ~20.3, not the floor
+
+    const int seq0 = w.server().seq();
+    const int events0 = w.server().eventCount();
+    const pp::Point pos = w.pet().position();
+    w.tap(pos.x, pos.y);
+
+    // The interaction itself: awake, energy untouched, cuddle applied once.
+    CHECK(w.pet().state() != pp::PetState::Sleeping);
+    CHECK_NEAR(w.pet().needs().energy, before.energy, 1e-6f);
+    CHECK_NEAR(w.pet().needs().fun, before.fun + 8.0f, 1e-4f);
+    CHECK_NEAR(w.pet().needs().affection, before.affection + 32.0f, 1e-4f);
+    CHECK(w.queueSize() == 1);
+    CHECK(w.server().seq() == seq0);  // offline: nothing sent yet
+
+    // One awake frame: only normal decay. No sleep recovery (the pet is awake),
+    // and no second cuddle (that would be +8/+32, not a decay-sized step).
+    w.update(dt);
+    CHECK_NEAR(w.pet().needs().energy, before.energy - 0.035f * dt, 1e-4f);
+    CHECK(w.pet().needs().energy < before.energy);  // no recovery while awake
+    CHECK_NEAR(w.pet().needs().fun, before.fun + 8.0f - 0.045f * dt, 1e-4f);
+    CHECK_NEAR(w.pet().needs().affection, before.affection + 32.0f - 0.030f * dt, 1e-4f);
+    CHECK(w.queueSize() == 1);
+
+    // Reconnect: the queued cuddle is applied to the server exactly once. The
+    // pet mirrors the server, so it matches its own prediction up to the
+    // documented float32 replay rounding, with no extra +8/+32.
+    const pp::Needs predicted = w.pet().needs();
+    w.toggleOnline();
+    CHECK(w.online());
+    CHECK(w.queueSize() == 0);
+    CHECK(w.server().seq() == seq0 + 1);
+    CHECK(w.server().eventCount() == events0 + 1);
+    CHECK(w.pet().state() != pp::PetState::Sleeping);
+    for (int i = 0; i < 5; ++i) CHECK_NEAR(w.pet().needs()[i], predicted[i], 1e-2f);
+    CHECK_NEAR(w.pet().needs().fun, predicted.fun, 1e-2f);
+    CHECK_NEAR(w.pet().needs().affection, predicted.affection, 1e-2f);
+    CHECK_NEAR(w.pet().needs().energy, predicted.energy, 1e-2f);
+
+    // A second reconnect must not replay the idempotent action.
+    w.toggleOnline();  // offline
+    w.toggleOnline();  // online
+    CHECK(w.server().seq() == seq0 + 1);
+    CHECK(w.server().eventCount() == events0 + 1);
+    for (int i = 0; i < 5; ++i) CHECK_NEAR(w.pet().needs()[i], predicted[i], 1e-2f);
+
+    std::filesystem::remove_all(base, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1431,6 +2065,18 @@ int main() {
     testRoomRestore(dir.string());
     testPathfindingEdges();
     testReconnectQueue(dir.string());
+    testNeedsAdvanceCentralised();
+    testSleepParity(dir.string());
+    testOfflineSleepCycle(dir.string());
+    testSleepWakeByEnergy();
+    testSleepSafetyFallback();
+    testTapWakesSleepingPet(dir.string());
+    testReconnectDuringSleep(dir.string());
+    testRepeatedReconnectWhileAsleep(dir.string());
+    testOfflineReplayConservation(dir.string());
+    testSleepEntryBoundary();
+    testSleepCooldownBoundary();
+    testDirectInteractionPreservesEnergy(dir.string());
 
     std::printf("%d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;

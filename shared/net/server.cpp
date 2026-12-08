@@ -98,8 +98,9 @@ ActResult LocalServer::act(const std::string& actionId, const std::string& type)
 }
 
 void LocalServer::tick(float dt, bool asleep) {
-    decayNeeds(needs_, dt);
-    if (asleep) applySleepRecovery(needs_, dt);
+    // Shared with the offline World path so the authoritative state and the
+    // offline shadow always advance with exactly the same rule.
+    advanceNeeds(needs_, dt, asleep);
 }
 
 void LocalServer::adjustNeed(int index, float delta) {

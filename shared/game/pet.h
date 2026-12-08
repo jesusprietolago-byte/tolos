@@ -36,6 +36,9 @@ public:
     void adjustNeed(int index, float delta);
     void applyEffect(const std::string& action);
     void sleepNow(float seconds);
+    // Leaves the sleeping state immediately (touch interaction). No-op when the
+    // pet is not asleep; the sleep cooldown prevents an instant re-entry.
+    void wake();
 
     const Needs& needs() const { return needs_; }
     Point position() const { return pos_; }
@@ -65,6 +68,7 @@ private:
     float actTimer_ = 0.0f;
     float animTime_ = 0.0f;
     float sleepTimer_ = 0.0f;
+    float sleepCooldown_ = 0.0f;
     float blinkTimer_ = 3.0f;
     bool facingLeft_ = false;
     bool blink_ = false;

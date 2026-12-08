@@ -16,7 +16,7 @@ Status: in progress (closing). Two commits in place; tree clean.
 - [x] Offline queue (in-memory)
 - [x] Single-decay fix: server-authoritative needs (Pet no longer decays locally; World reconciles pet/server every frame)
 - [x] Asset packer (PNG -> 8-bit indexed .pak) + format docs
-- [x] 751 checks
+- [x] 2564 checks
 - [x] Specialized agents configured in `.opencode/agents/`
 
 ### A0.4 — FPS measurement (done)
@@ -34,7 +34,7 @@ Status: in progress (closing). Two commits in place; tree clean.
 
 ### Verified
 - [x] `make` succeeds (GCC 16.2 + SDL2 2.32)
-- [x] `make test` -> 751 checks, 0 failures
+- [x] `make test` -> 2564 checks, 0 failures
 - [x] Asset packer smoke test (gen-test -> pack -> check)
 - [x] Git: 2 commits, clean tree
 - [x] Dirty rect steady state: 27x28 = 1.5 KB (44 KB/s at 30 FPS)
@@ -123,7 +123,9 @@ Status: in progress (closing). Two commits in place; tree clean.
       debug, `LocalServer::adjustNeed`, `setNeeds` y normalizacion al cargar
       un `.sav`.
 - [x] El gato se despierta al interactuar (tap) y sigue despertando solo al
-      llegar a 96 de energia o al expirar `sleepTimer_`.
+      llegar a 96 de energia o al expirar `sleepTimer_`. *(Corregido en A1.3: en
+      A0.8 el temporizador era de 30 s y el umbral de 96 era inalcanzable; el tap
+      directo sobre el gato tampoco lo despertaba.)*
 - [x] Tests nuevos (`testSleepAndNeedBounds`): 11 regresiones que cubren
       recuperacion progresiva, decay del resto de necesidades durmiendo,
       coherencia server/pet, despertar por interaccion, suelo en decay,
@@ -235,6 +237,48 @@ Status: in progress (closing). Two commits in place; tree clean.
       `shots/d6_reconnected.png`): 2 cuddle offline -> `fun +16`,
       `affection 100`; al reconectar `queue=0`, `seq=2`, `events=2` y
       `needs changed on reconnect: 0`.
+
+### A1.3 - Correccion del ciclo sueno/vigilia (done)
+Hallazgos de la auditoria Codex, verificados con una sonda desechable fuera del
+repo: el desvio offline es exactamente la cola pendiente (se reconcilia al
+drenar), la recuperacion **si** llega a la FSM en ambos modos, pero el umbral de
+96 era inalcanzable (entrada siempre a 15, temporizador de 30 s) y tocar al gato
+dormido no lo despertaba.
+- [x] P1 (una sola regla de avance): `advanceNeeds(Needs&, float dt, bool
+      asleep)` en `needs.*` es la unica definicion de "decay + recuperacion si
+      duerme". La usan `LocalServer::tick` (autoridad online y sombra offline) y
+      la rama offline de `World::update`. Sin cambio numerico: mismos ritmos,
+      mismo orden (`decayNeeds` y luego `applySleepRecovery`). La sombra offline
+      sigue tickeando; eso es lo que hace exacta la replay al reconectar.
+- [x] P2 (contrato de sueno real): constantes `kSleepWakeEnergy = 96`,
+      `kSleepSafetyCap = 180 s` y `kSleepCooldown = 10 s` en `needs.h`. El
+      temporizador de 30 s pasa a ser el tope de seguridad: el despertar normal
+      es alcanzar 96 de energia (~76 s desde el suelo a +1,065/s netos). Si el
+      tope expira antes (recuperacion bloqueada), el gato despierta igual con la
+      energia que tenga y el cooldown impide el ping-pong dormir/despertar.
+- [x] P3 (despertar por interaccion directa): `Pet::wake()` sale de `Sleeping`
+      sin tocar necesidades; `World::tap` y `World::longPress` lo llaman antes
+      de aplicar el cuddle, asi que el efecto se aplica exactamente una vez y el
+      cooldown evita que vuelva a dormirse en el acto.
+- [x] Invariantes sin cambios: rango 15..100 en todo camino (decay, recuperacion,
+      acciones, offline, replay), recuperacion progresiva, las otras cuatro
+      necesidades siguen decayendo durante el sueno, autoridad del servidor
+      online y orden drenar-antes-de-sincronizar.
+- [x] Tests nuevos: `testNeedsAdvanceCentralised`, `testSleepParity`,
+      `testOfflineSleepCycle`, `testSleepWakeByEnergy`, `testSleepSafetyFallback`,
+      `testTapWakesSleepingPet`, `testReconnectDuringSleep`,
+      `testRepeatedReconnectWhileAsleep`, `testOfflineReplayConservation`,
+      `testSleepEntryBoundary`.
+- [x] Verificado: `make` (0 warnings), `make test` (2564 checks, 0 failures),
+      `platformio run -e esp32s3` ([SUCCESS], 0 warnings). Mutaciones de control:
+      quitar `applySleepRecovery` de `advanceNeeds`, quitar el despertar por
+      energia, volver al temporizador de 30 s, quitar `Pet::wake()` del tap y
+      duplicar el cuddle; las cuatro primeras fallan en los tests nuevos y la
+      quinta tambien en `testReconnectQueue`.
+- [x] La tolerancia de 1e-2 en las pruebas de reconexion esta justificada: la
+      accion se aplica sobre magnitudes distintas (mascota antes del decay,
+      servidor despues), asi que el residuo es redondeo float32 (~1e-3 medido),
+      no una diferencia semantica.
 
 ### A0.3 - CI GitHub Actions (preparado, validado localmente)
 - [x] Workflow `.github/workflows/build.yml`: triggers push + pull_request.

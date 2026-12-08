@@ -79,6 +79,11 @@ void applySleepRecovery(Needs& n, float dt) {
     n.energy = clampNeed(n.energy + kSleepRecovery * dt);
 }
 
+void advanceNeeds(Needs& n, float dt, bool asleep) {
+    decayNeeds(n, dt);
+    if (asleep) applySleepRecovery(n, dt);
+}
+
 void applyAwayDecay(Needs& n, double seconds) {
     if (seconds <= 0.0) return;
     // Cap the calculation at 24 h and soften it: absence must never punish.

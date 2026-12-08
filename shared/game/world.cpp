@@ -75,9 +75,10 @@ void World::update(float dt) {
     if (online_) {
         pet_.setNeeds(server_.needs());
     } else {
+        // Same helper the server uses: the offline pet and the offline server
+        // shadow must never apply different decay/recovery rules.
         pp::Needs n = pet_.needs();
-        pp::decayNeeds(n, dt);
-        if (asleep) pp::applySleepRecovery(n, dt);
+        pp::advanceNeeds(n, dt, asleep);
         pet_.setNeeds(n);
     }
 
@@ -189,6 +190,9 @@ void World::tap(int x, int y) {
     }
 
     if (pet_.bounds().contains(x, y)) {
+        // Direct interaction wakes a sleeping pet. The cuddle effect is applied
+        // exactly once: wake() only changes the FSM state.
+        pet_.wake();
         pet_.applyEffect("cuddle");
         queueOrSend("cuddle");
         showToast("PURR", 1.2f);
@@ -227,6 +231,7 @@ void World::longPress(int x, int y) {
         }
     }
     if (pet_.bounds().contains(x, y)) {
+        pet_.wake();
         pet_.applyEffect("cuddle");
         queueOrSend("cuddle");
         showToast("PURR", 1.2f);

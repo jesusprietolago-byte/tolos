@@ -14,6 +14,15 @@ inline constexpr float kNeedMax = 100.0f;
 // value stays authoritative; the client only mirrors it.
 inline constexpr float kSleepRecovery = 1.1f;
 
+// Sleep/wake contract. The pet normally wakes when it reaches kSleepWakeEnergy.
+// kSleepSafetyCap is only a guard for the pathological case where recovery is
+// blocked (misconfigured server, stalled update loop): the pet still wakes,
+// keeps whatever energy it has, and must rest through kSleepCooldown before it
+// may enter sleep again, so it can never ping-pong in and out of sleep.
+inline constexpr float kSleepWakeEnergy = 96.0f;
+inline constexpr float kSleepSafetyCap = 180.0f;
+inline constexpr float kSleepCooldown = 10.0f;
+
 // Five needs, 0..100. Shared by the client prediction and the fake server so
 // both sides apply identical rules.
 struct Needs {
@@ -40,6 +49,12 @@ void decayNeeds(Needs& n, float dt);
 // Energy recovered while asleep. Only energy moves; the rest keeps decaying
 // through decayNeeds().
 void applySleepRecovery(Needs& n, float dt);
+
+// The single implementation of "advance needs by dt given the sleep flag".
+// Both LocalServer::tick (online authority and offline shadow) and the offline
+// World path call this, so the two mirrored states can never apply different
+// decay/recovery rules.
+void advanceNeeds(Needs& n, float dt, bool asleep);
 
 // Lazy catch-up decay for time spent away. Graceful by design: the pet never
 // dies and never drops below 15 while nobody is playing.

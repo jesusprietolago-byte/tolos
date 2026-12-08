@@ -2033,6 +2033,153 @@ void testDirectInteractionPreservesEnergy(const std::string& dir) {
     std::filesystem::remove_all(base, ec);
 }
 
+// D7: the SPACE shortcut feeds through World::feed(). The effect is the
+// existing "feed" rule (hunger +30, hygiene -2, hard bounds enforced), applied
+// exactly once, waking a sleeping pet like any direct interaction, and routed
+// through queueOrSend so the offline queue and the reconnect replay stay
+// exactly-once.
+void testFeedShortcut(const std::string& dir) {
+    const std::string base = dir + "/feed";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+
+    // Explicit-needs save. saved_at=0 disables away-decay, so the values the
+    // test reads back are exactly the ones written here.
+    auto writeNeeds = [&](const std::string& profile, const pp::Needs& n) {
+        std::ofstream out(base + "/" + profile + ".sav");
+        out << "seq=0\nevents=0\nroom=living\n";
+        out << "hunger=" << n.hunger << "\nenergy=" << n.energy
+            << "\nhygiene=" << n.hygiene << "\nfun=" << n.fun
+            << "\naffection=" << n.affection << "\nsaved_at=0\n";
+    };
+
+    // 1 + 2 + 4: hunger 40 -> 70 exactly, hygiene loses exactly 2, and one call
+    // produces exactly one action on the server (online path).
+    {
+        pp::Needs start;
+        start.hunger = 40.0f;
+        start.energy = 60.0f;
+        start.hygiene = 50.0f;
+        start.fun = 60.0f;
+        start.affection = 60.0f;
+        writeNeeds("plain", start);
+
+        pp::World w("plain", base);
+        CHECK_NEAR(w.pet().needs().hunger, 40.0f, 1e-6f);
+        CHECK_NEAR(w.pet().needs().hygiene, 50.0f, 1e-6f);
+
+        w.feed();
+
+        CHECK_NEAR(w.pet().needs().hunger, 70.0f, 1e-6f);
+        CHECK_NEAR(w.pet().needs().hygiene, 48.0f, 1e-6f);
+        CHECK(w.queueSize() == 0);  // online: delivered immediately
+        CHECK(w.server().seq() == 1);
+        CHECK(w.server().eventCount() == 1);
+        CHECK_NEAR(w.server().needs().hunger, 70.0f, 1e-6f);
+        CHECK_NEAR(w.server().needs().hygiene, 48.0f, 1e-6f);
+        for (int i = 0; i < 5; ++i) {
+            CHECK(w.pet().needs()[i] >= pp::kNeedMin - 1e-4f);
+            CHECK(w.pet().needs()[i] <= pp::kNeedMax + 1e-4f);
+        }
+    }
+
+    // 3 + 9: the upper bound clamps and the -2 hygiene side effect can never
+    // push a need below kNeedMin.
+    {
+        pp::Needs start;
+        start.hunger = 95.0f;
+        start.energy = 60.0f;
+        start.hygiene = pp::kNeedMin;
+        start.fun = 60.0f;
+        start.affection = 60.0f;
+        writeNeeds("high", start);
+
+        pp::World w("high", base);
+        w.feed();
+
+        CHECK_NEAR(w.pet().needs().hunger, pp::kNeedMax, 1e-6f);
+        CHECK_NEAR(w.pet().needs().hygiene, pp::kNeedMin, 1e-6f);
+        CHECK_NEAR(w.server().needs().hunger, pp::kNeedMax, 1e-6f);
+        CHECK_NEAR(w.server().needs().hygiene, pp::kNeedMin, 1e-6f);
+    }
+
+    // 4: feeding a sleeping pet wakes it and applies the effect once, matching
+    // the direct-interaction rule already used by tap/longPress (A1.3).
+    {
+        pp::World w("sleepy", base);
+        for (int i = 0; i < 3; ++i) w.debugWeakenPet();
+        const float dt = 1.0f / 30.0f;
+        for (int f = 0; f < 120; ++f) w.update(dt);
+        CHECK(w.pet().state() == pp::PetState::Sleeping);
+
+        const float hunger = w.pet().needs().hunger;    // kNeedMin
+        const float hygiene = w.pet().needs().hygiene;  // kNeedMin
+        const int seq0 = w.server().seq();
+
+        w.feed();
+
+        CHECK(w.pet().state() != pp::PetState::Sleeping);
+        CHECK_NEAR(w.pet().needs().hunger, hunger + 30.0f, 1e-4f);
+        CHECK_NEAR(w.pet().needs().hygiene, hygiene, 1e-4f);  // floor holds
+        CHECK(w.server().seq() == seq0 + 1);
+    }
+
+    // 5 + 6 + 7 + 8: offline feed queues exactly one intent, reconnect applies
+    // it exactly once, and a second reconnect does not duplicate the effect.
+    {
+        pp::Needs start;
+        start.hunger = 60.0f;
+        start.energy = 60.0f;
+        start.hygiene = 60.0f;
+        start.fun = 60.0f;
+        start.affection = 60.0f;
+        writeNeeds("offline", start);
+
+        pp::World w("offline", base);
+        w.toggleOnline();
+        CHECK(!w.online());
+        const int seq0 = w.server().seq();
+        const int events0 = w.server().eventCount();
+
+        w.feed();
+
+        CHECK(w.queueSize() == 1);        // exactly one queued action
+        CHECK(w.server().seq() == seq0);  // the server has not seen it yet
+        CHECK_NEAR(w.pet().needs().hunger, 90.0f, 1e-6f);
+        CHECK_NEAR(w.pet().needs().hygiene, 58.0f, 1e-6f);
+        const pp::Needs predicted = w.pet().needs();
+
+        w.toggleOnline();
+        CHECK(w.online());
+        CHECK(w.queueSize() == 0);
+        CHECK(w.server().seq() == seq0 + 1);  // replayed exactly once
+        CHECK(w.server().eventCount() == events0 + 1);
+        CHECK_NEAR(w.server().needs().hunger, 90.0f, 1e-2f);
+        CHECK_NEAR(w.server().needs().hygiene, 58.0f, 1e-2f);
+        for (int i = 0; i < 5; ++i)
+            CHECK_NEAR(w.pet().needs()[i], predicted[i], 1e-2f);
+
+        w.toggleOnline();  // offline
+        w.toggleOnline();  // online again with an already empty queue
+        CHECK(w.server().seq() == seq0 + 1);
+        CHECK(w.server().eventCount() == events0 + 1);
+        CHECK_NEAR(w.server().needs().hunger, 90.0f, 1e-2f);
+        for (int i = 0; i < 5; ++i)
+            CHECK_NEAR(w.pet().needs()[i], predicted[i], 1e-2f);
+
+        // 9: every need stays inside the hard bounds on both sides.
+        for (int i = 0; i < 5; ++i) {
+            CHECK(w.pet().needs()[i] >= pp::kNeedMin - 1e-4f);
+            CHECK(w.pet().needs()[i] <= pp::kNeedMax + 1e-4f);
+            CHECK(w.server().needs()[i] >= pp::kNeedMin - 1e-4f);
+            CHECK(w.server().needs()[i] <= pp::kNeedMax + 1e-4f);
+        }
+    }
+
+    std::filesystem::remove_all(base, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -2077,6 +2224,7 @@ int main() {
     testSleepEntryBoundary();
     testSleepCooldownBoundary();
     testDirectInteractionPreservesEnergy(dir.string());
+    testFeedShortcut(dir.string());
 
     std::printf("%d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;

@@ -245,7 +245,7 @@ int runWindowed(const Options& o) {
                     }
                     case SDL_SCANCODE_P: world.setLocked(!world.locked()); break;
                     case SDL_SCANCODE_SPACE:
-                        world.tap(world.pet().position().x, world.pet().position().y);
+                        world.feed();
                         break;
                     case SDL_SCANCODE_1: world.changeRoom(pp::RoomId::Living); break;
                     case SDL_SCANCODE_2: world.changeRoom(pp::RoomId::Bedroom); break;

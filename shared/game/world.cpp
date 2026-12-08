@@ -218,6 +218,21 @@ void World::tap(int x, int y) {
     if (!pet_.moveTo(*room_, target)) showToast("NO PATH", 1.0f);
 }
 
+void World::feed() {
+    // Host shortcut only: the touch equivalent is using a BOWL. The effect is
+    // applied to the pet exactly once and the intent travels through
+    // queueOrSend, so the server stays authoritative online and the offline
+    // queue replays it once on reconnect.
+    if (locked_) {
+        wake();
+        return;
+    }
+    pet_.wake();  // same direct-interaction rule as tap/longPress
+    pet_.applyEffect("feed");
+    queueOrSend("feed");
+    showToast("YUM!", 1.4f);
+}
+
 void World::longPress(int x, int y) {
     if (locked_) {
         wake();

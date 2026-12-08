@@ -26,6 +26,11 @@ public:
     void changeRoom(RoomId id, bool arriveAtDoor = false);
     void swipeRoom(int direction);
 
+    // Host shortcut (SPACE in the visualizer): feed the pet without walking to
+    // a bowl. Goes through the same effect + queueOrSend pipeline as a touch
+    // interaction, so the exactly-once and offline replay rules still apply.
+    void feed();
+
     void toggleOnline();
     void toggleDebug() { debug_ = !debug_; }
     void setLocked(bool locked);

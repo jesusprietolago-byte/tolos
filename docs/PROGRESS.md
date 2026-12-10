@@ -1,8 +1,28 @@
 # TOLOS — Progress
 
+## Current status (D10 documentation sync)
+
+- The local game and SDL2 development simulator are present at 480×320 logical
+  resolution. The ESP32-S3 firmware foundation builds the shared game core;
+  display and touch drivers remain future work.
+- D7 (SPACE feed), D8 (four fixed dirty-rectangle slots with SDL per-region
+  uploads), and D9 (strict CLI parser, including `--scale 1..4` and bounded
+  `--tap`) are implemented in the repository.
+- Latest D8 test result supplied to this task: **3280 checks, 0 failures**.
+  It was not independently rerun during D10: existing framebuffer objects
+  predate the current `framebuffer.h`, and Make does not track header
+  dependencies. Treat the count as the last reported result, not a fresh D10
+  verification.
+- The D8 change was built and its test result was reported; a clean build/test
+  against the current headers remains to be rerun. Human verification of the
+  SDL window is distinct from host tests. GitHub Actions execution status was
+  not checked during D10.
+- D10 updates documentation only; it does not add game functionality.
+
 ## Phase A0 — Visualizer + local game
 
-Status: in progress (closing). Two commits in place; tree clean.
+Status: local game and development simulator in progress; the tree at the start
+of D10 was clean. Milestone history below records earlier verification results.
 
 ### Implemented
 - [x] Repo layout (`shared/`, `sim/`, `tests/`, `docs/`, `tools/`, `assets/`)
@@ -68,7 +88,8 @@ Status: in progress (closing). Two commits in place; tree clean.
 - [~] GitHub Actions: workflow `.github/workflows/build.yml` improved (host: setup-python,
       tool verification; firmware: platformio cache, upload artifact). Validated
       locally (equivalent steps: host build+test 183/0, asset packer smoke,
-      firmware 0 warnings). NOT yet executed on GitHub (no remote configured).
+      firmware 0 warnings). GitHub execution status is not recorded here; the
+      repository now has an `origin` remote, which alone does not verify a run.
 - [ ] Interactive visual verification by a human (window opened, input exercised) — procedure in `docs/verification.md`
 - [x] Tests: pet FSM wandering, autonomous actions, offline queue, lock/wake, FPS stats + render perf (94 checks)
 - [ ] Audio (synthesizer) — not implemented
@@ -290,8 +311,9 @@ dormido no lo despertaba.
       `firmware.bin`.
 - [x] Validacion local equivalente: host build 0 warnings, 183 checks 0 failures,
       asset packer smoke OK, firmware 0 warnings 0 errores.
-- [ ] Ejecucion real en GitHub Actions: pendiente de remoto y push (intervencion
-      humana: crear repo GitHub, `git remote add origin`, push, revisar Actions).
+- [ ] Ejecucion real en GitHub Actions: pendiente de comprobar en GitHub. El
+      repositorio tiene configurado `origin`, pero su existencia no demuestra
+      que estos workflows se hayan ejecutado.
 
 ### A0 acceptance criteria (original)
 | Criterion | Status |
@@ -299,14 +321,49 @@ dormido no lo despertaba.
 | Visualizer opens | Implemented, not visually verified by human |
 | Tile + sprite render at 30 FPS | Measured: 30.0 FPS windowed, mean frame ~1.3 ms; headless uncapped ~58k FPS (0.02 ms/frame) |
 | Asset packer works | Verified |
-| CI builds both targets | Defined (native `host` + firmware `firmware` jobs); not yet executed (no remote) |
+| CI builds both targets | Defined (native `host` + firmware `firmware` jobs); GitHub run status not verified in D10 |
 
-## Phase A1 — Local game (planned, not started)
+## Phase A1 — Local game extensions (in progress)
+
+The core local game and sleep/wake cycle are implemented. The following
+extensions remain planned and are not represented as implemented:
+
 1. `.pak` loader in C++
 2. Furniture placement mode
 3. Messages between devices (local first)
 4. Activity history
 5. Day/night tint
-6. Persistence of required data
 
-Do not start A1 until A0 is closed and approved.
+Local persistence already exists: `LocalServer::load()` restores the profile
+snapshot (`.sav`), and `LocalServer::save()` writes the room, needs, counters and
+save timestamp. `World` saves periodically and on normal shutdown; away decay
+is applied when loading. The offline action queue remains in memory and is not
+persisted across process restarts. No additional persistence requirement is
+currently specified for this phase; durable offline-queue recovery would need
+to be defined as a separate requirement before being treated as planned work.
+
+## D7 — SPACE feed shortcut (implemented)
+
+- SPACE in the SDL window calls `World::feed()`; feed effects and online/offline
+  action handling use the existing world/server paths.
+- The `World::feed()` behavior is covered by `testFeedShortcut`. Host test
+  totals are recorded at each verified milestone above; this section makes no
+  new verification claim.
+
+## D9 — CLI parser (implemented)
+
+- `sim/cli.*` separates argument parsing from SDL event handling. It validates
+  integer syntax, duplicates, missing values and ranges; `--offline` and
+  `--debug` apply to windowed and headless Worlds.
+- Current limits: `--scale 1..4` (default 2), `--tap X,Y` with X `0..479` and
+  Y `0..319`. See `docs/verification.md` for the option reference and help
+  policy.
+
+## D8 — Multiple dirty rectangles (implemented)
+
+- `Framebuffer` tracks up to four fixed dirty regions and retains `dirty()` as
+  their bounding envelope for compatibility. SDL uploads each region
+  separately; firmware continues to use the compatibility accessor.
+- The suite includes `testDirtyRects` and updates `testRenderPerformance` to
+  measure summed slot area. Byte-for-byte visual parity reported outside the
+  suite is a manual check, not an automated test.

@@ -1,88 +1,81 @@
-# TOLOS — shared virtual pet handheld
+# TOLOS — shared virtual pet game
 
-Two identical handheld devices sharing one persistent online world: a cosy
-top-down pixel-art house with a shared mascot, rooms, furniture, a garden, a
-shared inventory, private messages and an activity history.
+TOLOS is a shared virtual pet game for two people, built around a cosy
+multi-room home and a persistent mascot. The ESP32-S3 handheld is the initial
+hardware target. The desktop SDL2 simulator is a development tool, and the
+portable C++ game core is intended for reuse on future platforms. A standalone
+mobile app is a later goal; it is not implemented here.
 
-This repository is the **visualizer-first** development platform. Everything
-runs on a 480×320 SDL2 window on Windows today; the same C++ code compiles for
-the ESP32-S3 firmware target once the hardware arrives. No hardware has been
-bought yet.
+## Current state
 
-Current status: Phase A0 (visualizer + local game). First playable build is
-targeted at ~3 weeks in. Cloud cost: EUR 0 (Supabase free tier).
+The repository contains the SDL2 simulator, shared local game, host tests,
+asset-packing tool, and ESP32-S3 firmware foundation. The simulator uses a
+480×320 logical framebuffer. D7 (SPACE feed), D8 (multiple dirty rectangles),
+and D9 (strict CLI parser) are present. See [`docs/PROGRESS.md`](docs/PROGRESS.md)
+for milestone status and verification notes.
 
-## Build
+## Build and test
 
-Toolchain: w64devkit (GCC 16.2) + SDL2 2.32 MinGW dev package. Both are
-expected under `.tools/` (see `Makefile`).
+The Windows host build uses w64devkit GCC and SDL2 MinGW under `.tools/`.
+Run from the repository root with the bundled tools available in `PATH`:
 
 ```sh
-make            # builds build/pocket-pal.exe
-make test       # builds and runs the host test suite (no SDL needed)
-make clean
+make
+make test
 ```
+
+`make` builds `build/pocket-pal.exe`; `make test` builds and runs the host test
+suite without opening an SDL window. The firmware build is separate:
+
+```sh
+cd firmware
+platformio run -e esp32s3
+```
+
+The Makefile does not track header dependencies. Rebuild cleanly after header
+changes, but note that `make clean` deletes both `build/` and `shots/`; preserve
+captures first. See [`docs/verification.md`](docs/verification.md) for detailed
+build, CLI, controls and manual verification instructions.
 
 ## Run
 
 ```sh
-# Two windows, two save slots — the "two devices" test setup
+# Windowed simulator: room 0 is living.
 build/pocket-pal.exe --profile a --room 0
-build/pocket-pal.exe --profile b --room 0
 
-# Headless screenshot (useful for AI review)
-build/pocket-pal.exe --profile a --shot shots/a.png --frames 150 --room 0 --debug
+# Explicit headless PNG capture.
+build/pocket-pal.exe --profile a --shot shots/a.png --frames 150 --debug
 
-# Headless taps (frame 10)
-build/pocket-pal.exe --profile a --room 2 --tap 314,239 --shot shots/feed.png --frames 300
+# Headless simulation without a PNG; use a separate save directory if desired.
+build/pocket-pal.exe --headless --profile verify --save save/verify --frames 90
 ```
 
-Options: `--profile a|b`, `--room 0..3`, `--scale N`, `--tap X,Y`, `--debug`,
-`--headless`, `--shot PATH`, `--frames N`, `--offline`.
+The parser also supports `--help`, `--profile`, `--save`, `--shots`, `--shot`,
+`--headless`, `--frames`, `--room`, `--scale`, `--tap`, `--debug`, and
+`--offline`. Exact validation and defaults are in the verification guide.
 
 ## Controls
 
-- Left click: tap (move mascot, use furniture, open door).
-- Right click / long press: action menu / pet the mascot.
-- `1`–`4`: jump to living / bedroom / kitchen / garden.
-- `[` `]`: previous / next room.
-- `Space`: feed the mascot.
-- `P`: lock / wake.
-- `F1`: debug overlay.
-- `F2`: toggle online / offline.
-- `F5`: drain needs (debug).
-- `F12`: screenshot PNG.
-- `Esc`: quit.
+- Left click: tap on release; move on floor, use furniture, enter doors, or
+  cuddle directly when tapping the pet.
+- Hold left click for over 450 ms or right click: long press.
+- `1`–`4`: choose a room; `[` / `]`: previous / next room.
+- `SPACE`: feed; `P`: lock/wake; `F1`: debug overlay; `F2`: online/offline;
+  `F5`: debug-weaken needs; `F12`: screenshot; `ESC`: exit.
 
-## Layout
+## Repository layout
 
-```
-shared/
-  core/       types, rect/point, RGB565 helpers
-  gfx/        framebuffer, tileset, tilemap, sprite, font
-  game/       room, path, pet, needs, world
-  net/        fake local server (Supabase-shaped)
-sim/
-  main.cpp    SDL2 presenter + input + screenshot
-tests/
-  test_main.cpp
-docs/
-  architecture.md, protocol.md
-tools/        (asset packer, pending)
-```
+- `shared/`: portable game, graphics, local server model and platform APIs.
+- `sim/`: SDL2 window, CLI parser, input and screenshot presenter.
+- `firmware/`: ESP32-S3 / PlatformIO target and hardware platform services.
+- `tests/`: host tests.
+- `docs/`: architecture, protocol, assets, progress and verification.
+- `tools/`: asset packer.
 
-## What is NOT in this repo yet
+## Current planned work
 
-- Asset packer (`tools/pack_assets.py`) — Phase A0.
-- Firmware target (PlatformIO) — Phase C.
-- Shell / OpenSCAD — Phase E.
-
-## Rules of the project
-
-- No hardware prototypes. The visualizer is the test platform.
-- No soldering, no 3D printer; printed shell via a service.
-- Touch-only controls; only the onboard PWR button is physical.
-- Server-authoritative state; the pet never dies and never suffers from
-  device absence.
-- Original art only. No copyrighted characters.
-- Cloud: Supabase free tier only. No self-hosting.
+The C++ `.pak` loader, furniture placement, messages/activity history and
+day/night tint remain future local-game work. Multiplayer is a later phase.
+The firmware still needs display and touch drivers. Preserve original TOLOS
+art and mechanics; do not add step counting, accelerometers or physical-
+activity rewards. CatWalk egg is a technical learning reference only.

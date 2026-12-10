@@ -2,22 +2,30 @@
 
 ## Render loop
 
-1. `Room::bake()` paints the static room layer once into `roomLayer_` (PSRAM on
-   device, heap here).
-2. Each frame: compute dirty = previous mascot rect ∪ current mascot rect
-   (expanded 1 px) ∪ HUD (if changed) ∪ toast ∪ debug.
-3. Restore that region from `roomLayer_` into the framebuffer.
-4. Draw mascot, HUD, toast, debug on top.
-5. Upload only `fb.dirty()` to the display.
-6. Clear dirty.
+1. On the initial render and after a room change, `Room::bake()` paints the
+   static room layer into `roomLayer_` (PSRAM on device, heap here).
+2. Each frame: restore the previous and current mascot areas (expanded by 1 px)
+   and any changed HUD, toast, or debug panel from `roomLayer_`.
+3. Draw mascot, HUD, toast and debug overlay on top of the restored regions.
+4. `Framebuffer` tracks up to four fixed dirty rectangles without per-frame
+   allocation. Overlapping regions merge; edge-adjacent regions merge when
+   their bounding-box area adds no more than 25% over the combined input area.
+   If all slots are occupied, the incoming region expands the existing slot
+   with the least added area. Normalization keeps all changed pixels covered.
+5. SDL uploads each dirty rectangle separately. `dirty()` remains the bounding
+   envelope for compatible consumers, including the firmware diagnostic log.
+6. Clear dirty tracking before the next render pass.
 
-Typical dirty region: ~27×28 = 1.5 KB, i.e. ~45 KB/s at 30 FPS, well inside
-the SPI budget (10 MB/s at 80 MHz).
+The actual number and area of dirty rectangles depends on what changed that
+frame. The host test suite measures summed rectangle area against the envelope;
+do not treat the old single-rectangle estimate as representative of every
+frame.
 
 ## Modules
 
-See `AGENTS.md`. `shared/` is platform-neutral. `sim/` is the SDL2 presenter.
-`tests/` links shared only.
+See `AGENTS.md`. `shared/` is platform-neutral. `sim/` contains the SDL2
+presenter and its independent CLI parser. `tests/` exercises shared code and
+the CLI startup adapter without opening an SDL window.
 
 ## Memory budget (device)
 

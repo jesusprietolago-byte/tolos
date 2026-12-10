@@ -37,16 +37,39 @@ public:
     void copyFrom(const Framebuffer& src, const Rect& r);
 
     void markDirty(const Rect& r);
-    Rect dirty() const { return dirty_; }
-    void clearDirty() { dirty_ = {}; }
+
+    // Dirty tracking keeps a small, fixed set of disjoint regions per frame so
+    // that two unrelated updates (for example the mascot and the HUD) do not
+    // get wrapped into one screen-wide envelope. Four slots cover the elements
+    // the world draws (mascot, HUD, toast, debug overlay); any extra region is
+    // folded into the slot that grows the least, so the set never allocates and
+    // never exceeds kMaxDirtyRects.
+    static constexpr int kMaxDirtyRects = 4;
+
+    int dirtyCount() const { return dirtyCount_; }
+    // Out-of-range indices return an empty rect instead of reading past the
+    // set; consumers can loop on dirtyCount() only.
+    Rect dirtyRect(int index) const {
+        return (index >= 0 && index < dirtyCount_) ? dirtyRects_[index] : Rect{};
+    }
+
+    // Compatibility view: the bounding box of every dirty region. Existing
+    // consumers (debug overlay, firmware logging) keep working unchanged.
+    Rect dirty() const { return dirtyBounds_; }
+    void clearDirty();
 
 private:
     Rect clip(const Rect& r) const;
+    void addDirty(const Rect& r);
+    void removeDirty(int index);
+    void normalizeDirty();
 
     int w_ = 0;
     int h_ = 0;
     uint16_t* px_ = nullptr;
-    Rect dirty_;
+    Rect dirtyRects_[kMaxDirtyRects]{};
+    int dirtyCount_ = 0;
+    Rect dirtyBounds_{};
 };
 
 }  // namespace pp

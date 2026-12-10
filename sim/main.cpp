@@ -261,8 +261,12 @@ int runWindowed(const cli::Options& o) {
         fb.clearDirty();
         world.render(fb);
 
-        const pp::Rect d = fb.dirty();
-        if (!d.empty()) {
+        // Upload every damaged region on its own. The texture keeps the rest of
+        // the previous frame, so only the touched pixels cross to SDL instead
+        // of the bounding envelope of unrelated updates.
+        for (int i = 0; i < fb.dirtyCount(); ++i) {
+            const pp::Rect d = fb.dirtyRect(i);
+            if (d.empty()) continue;
             SDL_Rect r{d.x, d.y, d.w, d.h};
             const uint16_t* px = fb.pixels() + static_cast<size_t>(d.y) * 480 + d.x;
             SDL_UpdateTexture(texture, &r, px, 480 * sizeof(uint16_t));

@@ -154,6 +154,147 @@ void testGraphics() {
     CHECK(fb.pixels()[5 * 100 + 5] == 0x1234);
 }
 
+// D8: dirty tracking keeps a small fixed set of disjoint regions instead of one
+// envelope per frame, so unrelated updates (mascot and HUD) do not drag the
+// empty space between them into the transfer. dirty() stays as the bounding-box
+// compatibility view for the debug overlay and the firmware logger.
+void testDirtyRects(const std::string& dir) {
+    const int cap = pp::Framebuffer::kMaxDirtyRects;
+    CHECK(cap == 4);
+
+    pp::Framebuffer fb(100, 100);
+    fb.clearDirty();
+    CHECK(fb.dirtyCount() == 0);
+    CHECK(fb.dirty().empty());
+
+    // 1: separated regions stay independent and dirty() is their envelope.
+    fb.markDirty({0, 0, 10, 10});
+    fb.markDirty({50, 60, 10, 10});
+    CHECK(fb.dirtyCount() == 2);
+    CHECK(fb.dirtyRect(0).x == 0 && fb.dirtyRect(0).y == 0);
+    CHECK(fb.dirtyRect(0).w == 10 && fb.dirtyRect(0).h == 10);
+    CHECK(fb.dirtyRect(1).x == 50 && fb.dirtyRect(1).y == 60);
+    CHECK(fb.dirtyRect(1).w == 10 && fb.dirtyRect(1).h == 10);
+    CHECK(fb.dirtyRect(-1).empty());  // out-of-range is safe and empty
+    CHECK(fb.dirtyRect(2).empty());
+    const pp::Rect bounds = fb.dirty();
+    CHECK(bounds.x == 0 && bounds.y == 0 && bounds.w == 60 && bounds.h == 70);
+
+    // 2: overlapping regions merge into their union (no redundant entries).
+    fb.clearDirty();
+    fb.markDirty({0, 0, 20, 20});
+    fb.markDirty({10, 10, 20, 20});
+    CHECK(fb.dirtyCount() == 1);
+    CHECK(fb.dirtyRect(0).x == 0 && fb.dirtyRect(0).y == 0);
+    CHECK(fb.dirtyRect(0).w == 30 && fb.dirtyRect(0).h == 30);
+
+    // 3: a region contained in another never adds a slot, in either order.
+    fb.markDirty({5, 5, 5, 5});
+    CHECK(fb.dirtyCount() == 1);
+    fb.clearDirty();
+    fb.markDirty({5, 5, 5, 5});
+    fb.markDirty({0, 0, 20, 20});
+    CHECK(fb.dirtyCount() == 1);
+    CHECK(fb.dirtyRect(0).w == 20 && fb.dirtyRect(0).h == 20);
+
+    // 4: edge-touching regions with aligned spans merge at no extra cost.
+    fb.clearDirty();
+    fb.markDirty({0, 0, 10, 10});
+    fb.markDirty({10, 0, 10, 10});
+    CHECK(fb.dirtyCount() == 1);
+    CHECK(fb.dirtyRect(0).w == 20 && fb.dirtyRect(0).h == 10);
+
+    // 5: touching but very different spans stay separate when merging would add
+    // a lot of untouched area.
+    fb.clearDirty();
+    fb.markDirty({0, 0, 98, 2});
+    fb.markDirty({98, 0, 2, 20});
+    CHECK(fb.dirtyCount() == 2);
+
+    // 6: the set is bounded and every slot stays inside the envelope.
+    fb.clearDirty();
+    fb.markDirty({0, 0, 5, 5});
+    fb.markDirty({95, 0, 5, 5});
+    fb.markDirty({0, 95, 5, 5});
+    fb.markDirty({95, 95, 5, 5});
+    fb.markDirty({47, 47, 5, 5});
+    CHECK(fb.dirtyCount() == cap);
+    const pp::Rect all = fb.dirty();
+    CHECK(all.x == 0 && all.y == 0 && all.w == 100 && all.h == 100);
+    for (int i = 0; i < fb.dirtyCount(); ++i) {
+        const pp::Rect r = fb.dirtyRect(i);
+        CHECK(!r.empty());
+        CHECK(r.x >= all.x && r.y >= all.y);
+        CHECK(r.right() <= all.right() && r.bottom() <= all.bottom());
+    }
+
+    // 7: clipping and empty regions are preserved.
+    fb.clearDirty();
+    fb.markDirty({-5, -5, 20, 20});
+    CHECK(fb.dirtyCount() == 1);
+    CHECK(fb.dirtyRect(0).x == 0 && fb.dirtyRect(0).y == 0);
+    CHECK(fb.dirtyRect(0).w == 15 && fb.dirtyRect(0).h == 15);
+    fb.markDirty({-100, -100, 10, 10});
+    fb.markDirty({200, 200, 10, 10});
+    CHECK(fb.dirtyCount() == 1);
+    CHECK(fb.dirty().w == 15 && fb.dirty().h == 15);
+
+    // 8: drawing helpers feed the set; clear() marks the whole frame.
+    fb.clearDirty();
+    fb.fillRect({10, 10, 5, 5}, 0xFFFF);
+    CHECK(fb.dirtyCount() == 1);
+    fb.clearDirty();
+    CHECK(fb.dirtyCount() == 0);
+    fb.clear(0);
+    CHECK(fb.dirtyCount() == 1);
+    CHECK(fb.dirty().w == 100 && fb.dirty().h == 100);
+
+    // 9: the real renderer exposes the mascot and the room-fixed panels as
+    // separate regions. After a full frame, a HUD tick with the toast visible
+    // damages the mascot, the HUD and the toast: the envelope spans the screen
+    // height but the summed area is far smaller, which is the transfer D8 saves.
+    const std::string base = dir + "/dirtyrects";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    {
+        pp::World w("dirty", base);
+        pp::Framebuffer screen(480, 320);
+        screen.clearDirty();
+        w.render(screen);  // first frame: full redraw
+        CHECK(screen.dirtyCount() == 1);
+        CHECK(screen.dirty().w == 480 && screen.dirty().h == 320);
+
+        screen.clearDirty();
+        w.update(0.26f);  // HUD tick; the toast is still visible
+        w.render(screen);
+        CHECK(screen.dirtyCount() >= 2);
+        CHECK(screen.dirtyCount() <= pp::Framebuffer::kMaxDirtyRects);
+
+        long total = 0;
+        const pp::Rect bbox = screen.dirty();
+        for (int i = 0; i < screen.dirtyCount(); ++i) {
+            const pp::Rect r = screen.dirtyRect(i);
+            CHECK(!r.empty());
+            CHECK(r.x >= bbox.x && r.y >= bbox.y);
+            CHECK(r.right() <= bbox.right() && r.bottom() <= bbox.bottom());
+            total += static_cast<long>(r.w) * r.h;
+        }
+        const long envelope = static_cast<long>(bbox.w) * bbox.h;
+        CHECK(total > 0);
+        CHECK(total < envelope);
+        CHECK(total < 480L * 320L);
+        std::printf("dirty rects: %d slot(s), %ld px damaged vs %ld px envelope\n",
+                    screen.dirtyCount(), total, envelope);
+
+        // The compatibility view is exactly the envelope of the slots.
+        CHECK(w.lastDirty().x == bbox.x && w.lastDirty().y == bbox.y);
+        CHECK(w.lastDirty().w == bbox.w && w.lastDirty().h == bbox.h);
+    }
+
+    std::filesystem::remove_all(base, ec);
+}
+
 void testPet() {
     pp::Room living(pp::RoomId::Living);
     pp::Pet pet;
@@ -370,13 +511,27 @@ void testRenderPerformance(const std::string& dir) {
     CHECK(std::isfinite(meanMs));
     CHECK(meanMs < 100.0);  // generous ceiling; real cost is ~1-5 ms
 
-    // Dirty-rect rendering: steady state must be well under a full frame.
+    // Dirty-rect rendering: steady state must be well under a full frame, and
+    // the summed slots must never exceed their envelope.
     const pp::Rect d = fb.dirty();
     CHECK(d.w > 0 && d.h > 0);
     CHECK(d.w * d.h < 480 * 320);
+    CHECK(fb.dirtyCount() >= 1);
+    CHECK(fb.dirtyCount() <= pp::Framebuffer::kMaxDirtyRects);
+    long transferred = 0;
+    for (int i = 0; i < fb.dirtyCount(); ++i) {
+        const pp::Rect r = fb.dirtyRect(i);
+        CHECK(!r.empty());
+        CHECK(r.x >= d.x && r.y >= d.y);
+        CHECK(r.right() <= d.right() && r.bottom() <= d.bottom());
+        transferred += static_cast<long>(r.w) * r.h;
+    }
+    CHECK(transferred > 0);
+    CHECK(transferred <= static_cast<long>(d.w) * d.h);
 
-    std::printf("render perf: %.3f ms/frame mean over %d frames (last dirty %dx%d = %d bytes)\n",
-                meanMs, frames, d.w, d.h, d.w * d.h * 2);
+    std::printf("render perf: %.3f ms/frame mean over %d frames "
+                "(last dirty %d rects, %dx%d envelope, %ld px)\n",
+                meanMs, frames, fb.dirtyCount(), d.w, d.h, transferred);
 
     std::filesystem::remove_all(base, ec);
 }
@@ -2550,6 +2705,7 @@ int main() {
     testServer(dir.string());
     testWorld(dir.string());
     testGraphics();
+    testDirtyRects(dir.string());
     testPet();
     testPetWandering();
     testPetAutonomous();

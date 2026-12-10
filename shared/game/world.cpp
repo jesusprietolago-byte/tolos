@@ -21,6 +21,11 @@ constexpr uint16_t kBlack = rgb565(18, 14, 16);
 
 constexpr Rect kHudRect{8, 6, 156, 56};
 constexpr Rect kToastRect{100, 70, 280, 26};
+// panel() draws the toast shadow 2 px to the right and 3 px below the panel, so
+// the area restored when the toast disappears must include it. Restoring only
+// kToastRect left a dark shadow line behind (visible before D8 whenever the
+// envelope happened not to cover it).
+constexpr Rect kToastArea{100, 70, 282, 29};
 constexpr Rect kDebugRect{160, 70, 312, 128};
 
 const char* const kShortNeed[5] = {"HUN", "ENE", "HYG", "FUN", "AFF"};
@@ -153,24 +158,36 @@ void World::render(Framebuffer& fb) {
     const Rect petRect = pet_.bounds();
     const bool petTouchesHud = !petRect.intersect(kHudRect).empty() ||
                                !prevPetRect_.intersect(kHudRect).empty();
+    const bool hudRedraw = hudDirty_ || petTouchesHud;
+    const bool toastVisible = toastTimer_ > 0.0f;
+    const bool toastRedraw = toastVisible || toastWasVisible_;
 
-    Rect dirty = prevPetRect_;
-    dirty.include(petRect);
-    dirty.include({dirty.x - 1, dirty.y - 1, dirty.w + 2, dirty.h + 2});
-    if (hudDirty_ || petTouchesHud) dirty.include(kHudRect);
-    if (toastTimer_ > 0.0f || toastWasVisible_) dirty.include(kToastRect);
-    if (debug_) dirty.include(kDebugRect);
+    // Restore each damaged element separately instead of one screen-wide
+    // envelope. The framebuffer merges only the regions that really touch, so
+    // an update of the mascot and the HUD no longer transfers the empty space
+    // between them. Room-fixed panels (HUD, toast, debug) are restored whole.
+    Rect petArea = petRect;
+    petArea.include({petRect.x - 1, petRect.y - 1, petRect.w + 2, petRect.h + 2});
+    Rect prevArea = prevPetRect_;
+    if (!prevArea.empty()) {
+        prevArea.include(
+            {prevArea.x - 1, prevArea.y - 1, prevArea.w + 2, prevArea.h + 2});
+    }
 
-    if (!dirty.empty()) fb.copyFrom(roomLayer_, dirty);
+    if (!prevArea.empty()) fb.copyFrom(roomLayer_, prevArea);
+    fb.copyFrom(roomLayer_, petArea);
+    if (hudRedraw) fb.copyFrom(roomLayer_, kHudRect);
+    if (toastRedraw) fb.copyFrom(roomLayer_, kToastArea);
+    if (debug_) fb.copyFrom(roomLayer_, kDebugRect);
 
     pet_.draw(fb);
 
-    if (hudDirty_ || petTouchesHud) {
+    if (hudRedraw) {
         drawHud(fb);
         hudDirty_ = false;
     }
-    if (toastTimer_ > 0.0f) drawToast(fb);
-    toastWasVisible_ = toastTimer_ > 0.0f;
+    if (toastVisible) drawToast(fb);
+    toastWasVisible_ = toastVisible;
 
     if (debug_) drawDebug(fb);
 

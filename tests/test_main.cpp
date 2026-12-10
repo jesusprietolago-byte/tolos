@@ -6,9 +6,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
+#include "cli.h"
 #include "game/needs.h"
 #include "game/path.h"
 #include "game/pet.h"
@@ -2180,6 +2182,361 @@ void testFeedShortcut(const std::string& dir) {
     std::filesystem::remove_all(base, ec);
 }
 
+// D9: CLI parsing is pure (no SDL) and strict. These tests drive the same
+// parser as the simulator and never write outside the test temp directory.
+cli::ParseResult parseCli(std::initializer_list<const char*> args) {
+    std::vector<std::string> storage;
+    storage.reserve(args.size() + 1);
+    storage.emplace_back("pocket-pal");
+    for (const char* a : args) storage.emplace_back(a);
+
+    std::vector<char*> argv;
+    argv.reserve(storage.size());
+    for (std::string& s : storage) argv.push_back(const_cast<char*>(s.c_str()));
+    return cli::parseArgs(static_cast<int>(argv.size()), argv.data());
+}
+
+void testCliParsing(const std::string& dir) {
+    // Defaults match the historical simulator behaviour.
+    {
+        const cli::ParseResult r = parseCli({});
+        CHECK(r.ok());
+        CHECK(r.error.empty());
+        CHECK(!r.help);
+        CHECK(r.options.profile == "a");
+        CHECK(r.options.saveDir == "save");
+        CHECK(r.options.shotDir == "shots");
+        CHECK(r.options.shotPath.empty());
+        CHECK(r.options.frames == 0);
+        CHECK(r.options.scale == 2);
+        CHECK(r.options.room == -1);
+        CHECK(r.options.tapX == -1);
+        CHECK(r.options.tapY == -1);
+        CHECK(!r.options.headless);
+        CHECK(!r.options.debug);
+        CHECK(!r.options.offline);
+    }
+
+    // Each option individually.
+    {
+        auto r = parseCli({"--profile", "b"});
+        CHECK(r.ok());
+        CHECK(r.options.profile == "b");
+        r = parseCli({"--save", "saves2"});
+        CHECK(r.ok());
+        CHECK(r.options.saveDir == "saves2");
+        r = parseCli({"--shots", "shots2"});
+        CHECK(r.ok());
+        CHECK(r.options.shotDir == "shots2");
+        r = parseCli({"--shot", "out.png"});
+        CHECK(r.ok());
+        CHECK(r.options.shotPath == "out.png");
+        CHECK(r.options.headless);  // --shot still implies headless
+        r = parseCli({"--frames", "30"});
+        CHECK(r.ok());
+        CHECK(r.options.frames == 30);
+        r = parseCli({"--room", "2"});
+        CHECK(r.ok());
+        CHECK(r.options.room == 2);
+        r = parseCli({"--scale", "3"});
+        CHECK(r.ok());
+        CHECK(r.options.scale == 3);
+        r = parseCli({"--tap", "100,200"});
+        CHECK(r.ok());
+        CHECK(r.options.tapX == 100);
+        CHECK(r.options.tapY == 200);
+        r = parseCli({"--headless"});
+        CHECK(r.ok());
+        CHECK(r.options.headless);
+        r = parseCli({"--debug"});
+        CHECK(r.ok());
+        CHECK(r.options.debug);
+        r = parseCli({"--offline"});
+        CHECK(r.ok());
+        CHECK(r.options.offline);
+    }
+
+    // A full valid combination.
+    {
+        const cli::ParseResult r =
+            parseCli({"--profile", "b", "--save", "sv", "--shots", "sh", "--shot", "out.png",
+                      "--frames", "30", "--room", "3", "--scale", "4", "--tap", "10,20",
+                      "--debug", "--offline"});
+        CHECK(r.ok());
+        CHECK(r.options.profile == "b");
+        CHECK(r.options.saveDir == "sv");
+        CHECK(r.options.shotDir == "sh");
+        CHECK(r.options.shotPath == "out.png");
+        CHECK(r.options.frames == 30);
+        CHECK(r.options.room == 3);
+        CHECK(r.options.scale == 4);
+        CHECK(r.options.tapX == 10);
+        CHECK(r.options.tapY == 20);
+        CHECK(r.options.headless);
+        CHECK(r.options.debug);
+        CHECK(r.options.offline);
+    }
+
+    // Duplicates are rejected, including repeated flags.
+    {
+        CHECK(!parseCli({"--profile", "a", "--profile", "b"}).ok());
+        CHECK(!parseCli({"--save", "a", "--save", "b"}).ok());
+        CHECK(!parseCli({"--shots", "a", "--shots", "b"}).ok());
+        CHECK(!parseCli({"--shot", "a.png", "--shot", "b.png"}).ok());
+        CHECK(!parseCli({"--frames", "1", "--frames", "2"}).ok());
+        CHECK(!parseCli({"--scale", "1", "--scale", "2"}).ok());
+        CHECK(!parseCli({"--room", "0", "--room", "1"}).ok());
+        CHECK(!parseCli({"--tap", "1,2", "--tap", "3,4"}).ok());
+        CHECK(!parseCli({"--headless", "--headless"}).ok());
+        CHECK(!parseCli({"--debug", "--debug"}).ok());
+        CHECK(!parseCli({"--offline", "--offline"}).ok());
+
+        const cli::ParseResult dup = parseCli({"--room", "0", "--room", "1"});
+        CHECK(dup.error.find("duplicate") != std::string::npos);
+        CHECK(dup.error.find("--room") != std::string::npos);
+        CHECK(parseCli({"--debug", "--debug"}).error.find("duplicate") != std::string::npos);
+        CHECK(parseCli({"--offline", "--offline"}).error.find("duplicate") != std::string::npos);
+    }
+
+    // Missing values, empty values and options consumed as values.
+    {
+        const char* const valued[] = {"--profile", "--save", "--shots", "--shot",
+                                      "--frames",  "--scale", "--room",  "--tap"};
+        for (const char* opt : valued) {
+            const cli::ParseResult r = parseCli({opt});
+            CHECK(!r.ok());
+            CHECK(!r.error.empty());
+        }
+
+        CHECK(!parseCli({"--profile", "--room", "1"}).ok());
+        CHECK(!parseCli({"--room", "--scale", "2"}).ok());
+        CHECK(!parseCli({"--tap", "--debug"}).ok());
+        CHECK(!parseCli({"--profile", ""}).ok());
+        CHECK(!parseCli({"--save", ""}).ok());
+        CHECK(!parseCli({"--shots", ""}).ok());
+        CHECK(!parseCli({"--shot", ""}).ok());
+    }
+
+    // Unknown options and stray positional arguments.
+    {
+        const cli::ParseResult r = parseCli({"--bogus"});
+        CHECK(!r.ok());
+        CHECK(r.error.find("unknown option") != std::string::npos);
+        CHECK(r.error.find("--bogus") != std::string::npos);
+        CHECK(!parseCli({"-x"}).ok());
+        CHECK(!parseCli({"positional"}).ok());
+        CHECK(!parseCli({"--"}).ok());
+    }
+
+    // Numeric validation: non-numeric values and out-of-range values.
+    {
+        CHECK(!parseCli({"--frames", "abc"}).ok());
+        CHECK(!parseCli({"--frames", "1.5"}).ok());
+        CHECK(!parseCli({"--scale", "2x"}).ok());
+        CHECK(!parseCli({"--room", "one"}).ok());
+        CHECK(!parseCli({"--room", "-1"}).ok());
+        CHECK(!parseCli({"--room", "4"}).ok());
+        CHECK(!parseCli({"--frames", "0"}).ok());
+        CHECK(!parseCli({"--frames", "-10"}).ok());
+
+        CHECK(parseCli({"--room", "0"}).ok());
+        CHECK(parseCli({"--room", "3"}).ok());
+        CHECK(parseCli({"--frames", "1"}).ok());
+    }
+
+    // --scale is bounded so 480*scale and 320*scale can never overflow. The
+    // logical resolution is 480x320 and the maximum is 4, i.e. at most
+    // 1920x1280. Scale 3 (1440x960) fits a Full HD (1920x1080) desktop; scale 4
+    // does not fit it completely but is still valid on larger displays. The SDL
+    // simulator is a development tool for TOLOS, whose main hardware is the
+    // ESP32-S3.
+    {
+        CHECK(cli::kMinScale == 1);
+        CHECK(cli::kMaxScale == 4);
+        CHECK(cli::Options{}.scale == 2);  // default zoom preserved
+
+        for (int s = cli::kMinScale; s <= cli::kMaxScale; ++s) {
+            const std::string v = std::to_string(s);
+            const cli::ParseResult r = parseCli({"--scale", v.c_str()});
+            CHECK(r.ok());
+            CHECK(r.options.scale == s);
+        }
+        CHECK(parseCli({"--scale", "1"}).options.scale == 1);
+        CHECK(parseCli({"--scale", "2"}).options.scale == 2);
+        CHECK(parseCli({"--scale", "3"}).options.scale == 3);
+        CHECK(parseCli({"--scale", "4"}).options.scale == 4);
+        CHECK(cli::kScreenWidth * cli::kMaxScale == 1920);
+        CHECK(cli::kScreenHeight * cli::kMaxScale == 1280);
+
+        const cli::ParseResult tooBig =
+            parseCli({"--scale", "5"});  // kMaxScale + 1
+        CHECK(!tooBig.ok());
+        CHECK(tooBig.error.find("--scale") != std::string::npos);
+        CHECK(tooBig.error.find("between") != std::string::npos);
+        CHECK(tooBig.error.find("1 and 4") != std::string::npos);
+
+        CHECK(!parseCli({"--scale", "0"}).ok());
+        CHECK(!parseCli({"--scale", "-1"}).ok());
+        CHECK(!parseCli({"--scale", "-4"}).ok());
+        CHECK(!parseCli({"--scale", "2147483647"}).ok());            // INT_MAX
+        CHECK(!parseCli({"--scale", "2147483648"}).ok());            // INT_MAX+1
+        CHECK(!parseCli({"--scale", "99999999999999999999"}).ok());  // overflows int
+    }
+
+    // --tap must be exactly two integers inside the 480x320 logical screen.
+    {
+        const cli::ParseResult corner = parseCli({"--tap", "479,319"});
+        CHECK(corner.ok());
+        CHECK(corner.options.tapX == 479);
+        CHECK(corner.options.tapY == 319);
+        CHECK(parseCli({"--tap", "0,0"}).ok());
+
+        CHECK(!parseCli({"--tap", "480,319"}).ok());
+        CHECK(!parseCli({"--tap", "479,320"}).ok());
+        CHECK(!parseCli({"--tap", "-1,0"}).ok());
+        CHECK(!parseCli({"--tap", "0,-1"}).ok());
+        CHECK(!parseCli({"--tap", "2147483647,0"}).ok());
+        CHECK(!parseCli({"--tap", "0,2147483647"}).ok());
+
+        // Range errors name the offending axis and its limit.
+        const cli::ParseResult badX = parseCli({"--tap", "480,10"});
+        CHECK(badX.error.find("X") != std::string::npos);
+        CHECK(badX.error.find("479") != std::string::npos);
+        const cli::ParseResult badY = parseCli({"--tap", "10,320"});
+        CHECK(badY.error.find("Y") != std::string::npos);
+        CHECK(badY.error.find("319") != std::string::npos);
+
+        // Format errors remain distinct from range errors.
+        CHECK(!parseCli({"--tap", "100"}).ok());
+        CHECK(!parseCli({"--tap", "100,"}).ok());
+        CHECK(!parseCli({"--tap", ",200"}).ok());
+        CHECK(!parseCli({"--tap", "1,2,3"}).ok());
+        CHECK(!parseCli({"--tap", "1, 2"}).ok());
+        CHECK(!parseCli({"--tap", "x,y"}).ok());
+        CHECK(!parseCli({"--tap", ""}).ok());
+    }
+
+    // Help is a request, not an error and not a process exit.
+    {
+        const cli::ParseResult r = parseCli({"--help"});
+        CHECK(r.help);
+        CHECK(r.error.empty());
+        CHECK(!r.ok());  // not a runnable command line, but not an error either
+        const cli::ParseResult h = parseCli({"-h"});
+        CHECK(h.help);
+        CHECK(h.error.empty());
+        CHECK(parseCli({"--profile", "b", "--help"}).help);
+
+        // Documented help policy: a help flag wins over everything after it.
+        const cli::ParseResult helpBogus = parseCli({"--help", "--bogus"});
+        CHECK(helpBogus.help);
+        CHECK(helpBogus.error.empty());
+        const cli::ParseResult helpRoom = parseCli({"--help", "--room", "9"});
+        CHECK(helpRoom.help);
+        CHECK(helpRoom.error.empty());
+        // ...but an invalid argument placed before it is still reported.
+        CHECK(!parseCli({"--bogus", "--help"}).help);
+        CHECK(!parseCli({"--room", "9", "--help"}).ok());
+
+        // Every implemented option is documented in the help text.
+        const std::string text = cli::usage();
+        const char* const opts[] = {"--profile", "--save",   "--shots", "--shot",
+                                    "--headless", "--frames", "--room",  "--scale",
+                                    "--tap",      "--debug",  "--offline", "--help"};
+        for (const char* opt : opts) CHECK(text.find(opt) != std::string::npos);
+    }
+
+    // --headless alone must not synthesise a screenshot path; --shot keeps its
+    // explicit path (runHeadless only writes when shotPath is non-empty).
+    {
+        const cli::ParseResult r = parseCli({"--headless"});
+        CHECK(r.ok());
+        CHECK(r.options.headless);
+        CHECK(r.options.shotPath.empty());
+
+        const cli::ParseResult s = parseCli({"--shot", "shots/x.png"});
+        CHECK(s.ok());
+        CHECK(s.options.headless);
+        CHECK(s.options.shotPath == "shots/x.png");
+    }
+
+    // --offline must leave a real World disconnected, and the disconnected path
+    // must queue + replay the action exactly once.
+    {
+        const std::string base = dir + "/cli_offline";
+        std::error_code ec;
+        std::filesystem::remove_all(base, ec);
+        std::filesystem::create_directories(base, ec);
+
+        const cli::ParseResult r =
+            parseCli({"--offline", "--profile", "off", "--save", base.c_str()});
+        CHECK(r.ok());
+        CHECK(r.options.offline);
+
+        pp::World w(r.options.profile, r.options.saveDir);
+        const pp::Needs startup = w.pet().needs();
+        const int startupSeq = w.server().seq();
+        CHECK(startupSeq == 0);
+
+        cli::applyStartupOptions(w, r.options);
+        CHECK(!w.online());
+        CHECK(!w.debug());
+        CHECK(w.queueSize() == 0);
+        CHECK(w.server().seq() == startupSeq);
+        for (int i = 0; i < 5; ++i)
+            CHECK_NEAR(w.pet().needs()[i], startup[i], 1e-6f);
+
+        // Applying the same options again is idempotent: it must not toggle
+        // the connection back online.
+        cli::applyStartupOptions(w, r.options);
+        CHECK(!w.online());
+
+        const pp::Needs before = w.pet().needs();
+        w.tap(w.pet().position().x, w.pet().position().y);
+        CHECK(w.queueSize() == 1);
+        CHECK(w.server().seq() == startupSeq);
+        CHECK_NEAR(w.pet().needs().fun, before.fun + 8.0f, 1e-4f);
+
+        w.toggleOnline();
+        CHECK(w.online());
+        CHECK(w.queueSize() == 0);
+        CHECK(w.server().seq() == 1);  // replayed exactly once
+
+        // --debug alone: debug on, connection still online, nothing mutated.
+        {
+            cli::Options debugOptions;
+            debugOptions.debug = true;
+            pp::World dbg("dbg", base);
+            const pp::Needs dbgBefore = dbg.pet().needs();
+            const int dbgSeq = dbg.server().seq();
+            cli::applyStartupOptions(dbg, debugOptions);
+            CHECK(dbg.debug());
+            CHECK(dbg.online());
+            CHECK(dbg.queueSize() == 0);
+            CHECK(dbg.server().seq() == dbgSeq);
+            for (int i = 0; i < 5; ++i)
+                CHECK_NEAR(dbg.pet().needs()[i], dbgBefore[i], 1e-6f);
+            // Idempotent: debug stays on and never toggles off.
+            cli::applyStartupOptions(dbg, debugOptions);
+            CHECK(dbg.debug());
+            CHECK(dbg.online());
+        }
+
+        // No startup flags: the online/debug defaults are untouched.
+        {
+            pp::World plain("plain", base);
+            cli::applyStartupOptions(plain, cli::Options{});
+            CHECK(plain.online());
+            CHECK(!plain.debug());
+            CHECK(plain.queueSize() == 0);
+        }
+
+        // The test leaves no temporary save directory behind.
+        std::filesystem::remove_all(base, ec);
+        CHECK(!std::filesystem::exists(base));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2225,6 +2582,7 @@ int main() {
     testSleepCooldownBoundary();
     testDirectInteractionPreservesEnergy(dir.string());
     testFeedShortcut(dir.string());
+    testCliParsing(dir.string());
 
     std::printf("%d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;

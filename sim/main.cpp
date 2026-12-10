@@ -15,8 +15,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -24,54 +22,11 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
+#include "cli.h"
 #include "game/world.h"
 #include "gfx/framebuffer.h"
 
 namespace {
-
-struct Options {
-    std::string profile = "a";
-    std::string saveDir = "save";
-    std::string shotDir = "shots";
-    std::string shotPath;
-    std::string tap;
-    int frames = 0;
-    int scale = 2;
-    int room = -1;
-    bool headless = false;
-    bool debug = false;
-};
-
-Options parseArgs(int argc, char** argv) {
-    Options o;
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
-        auto next = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : std::string(); };
-        if (a == "--profile") o.profile = next();
-        else if (a == "--save") o.saveDir = next();
-        else if (a == "--shot") { o.shotPath = next(); o.headless = true; }
-        else if (a == "--shots") o.shotDir = next();
-        else if (a == "--frames") o.frames = std::atoi(next().c_str());
-        else if (a == "--scale") o.scale = std::max(1, std::atoi(next().c_str()));
-        else if (a == "--room") o.room = std::atoi(next().c_str());
-        else if (a == "--tap") o.tap = next();
-        else if (a == "--headless") o.headless = true;
-        else if (a == "--debug") o.debug = true;
-        else if (a == "--help" || a == "-h") {
-            std::printf(
-                "pocket-pal visualizer\n"
-                "  --profile a|b     save slot / window identity\n"
-                "  --room 0..3       start in living/bedroom/kitchen/garden\n"
-                "  --shot out.png    render headless and write a PNG\n"
-                "  --frames N        number of frames to run\n"
-                "  --scale N         window scale (default 2)\n"
-                "  --tap X,Y         tap a point at frame 10\n"
-                "  --headless        no window, no input\n");
-            std::exit(0);
-        }
-    }
-    return o;
-}
 
 bool savePng(const pp::Framebuffer& fb, const std::string& path) {
     const int w = fb.width();
@@ -93,15 +48,15 @@ bool savePng(const pp::Framebuffer& fb, const std::string& path) {
     return stbi_write_png(path.c_str(), w, h, 3, rgb.data(), w * 3) != 0;
 }
 
-int runHeadless(const Options& o) {
+int runHeadless(const cli::Options& o) {
     pp::World world(o.profile, o.saveDir);
     if (o.room >= 0 && o.room <= 3) world.changeRoom(static_cast<pp::RoomId>(o.room));
-    if (o.debug) world.toggleDebug();
+    cli::applyStartupOptions(world, o);
     pp::Framebuffer fb(480, 320);
 
     const int frames = o.frames > 0 ? o.frames : 90;
-    int tapX = -1, tapY = -1;
-    if (!o.tap.empty()) std::sscanf(o.tap.c_str(), "%d,%d", &tapX, &tapY);
+    const int tapX = o.tapX;
+    const int tapY = o.tapY;
 
     float fps = 0.0f;
     float frameMs = 0.0f;
@@ -136,13 +91,17 @@ int runHeadless(const Options& o) {
     const double meanFps = (totalSec > 0.0) ? (frames / totalSec) : 0.0;
     const double meanFrameMs = (frames > 0) ? (sumFrameMs / frames) : 0.0;
 
-    std::string path = o.shotPath;
-    if (path.empty()) path = o.shotDir + "/" + o.profile + ".png";
-    if (!savePng(fb, path)) {
-        std::fprintf(stderr, "failed to write %s\n", path.c_str());
-        return 1;
+    // Only an explicit --shot writes a PNG; plain --headless just prints the
+    // metrics. This removes the old implicit shots/<profile>.png side effect.
+    if (!o.shotPath.empty()) {
+        if (!savePng(fb, o.shotPath)) {
+            std::fprintf(stderr, "failed to write %s\n", o.shotPath.c_str());
+            return 1;
+        }
+        std::printf("wrote %s after %d frames\n", o.shotPath.c_str(), frames);
+    } else {
+        std::printf("no screenshot requested (pass --shot PATH to write one)\n");
     }
-    std::printf("wrote %s after %d frames\n", path.c_str(), frames);
     std::printf("room=%s pet=%s seq=%d\n", world.room().name(), world.pet().activity(),
                 world.server().seq());
     std::printf("measured: %d frames, mean FPS %.1f, mean frame %.2f ms, worst frame %.2f ms\n",
@@ -154,7 +113,7 @@ int runHeadless(const Options& o) {
     return 0;
 }
 
-int runWindowed(const Options& o) {
+int runWindowed(const cli::Options& o) {
 #ifdef _WIN32
     // Force 1 ms timer resolution. Without this Windows rounds SDL_Delay up to
     // ~15.6 ms, which overshoots the 30 FPS budget and lands on ~27 FPS.
@@ -206,6 +165,7 @@ int runWindowed(const Options& o) {
 
     pp::World world(o.profile, o.saveDir);
     if (o.room >= 0 && o.room <= 3) world.changeRoom(static_cast<pp::RoomId>(o.room));
+    cli::applyStartupOptions(world, o);
     pp::Framebuffer fb(480, 320);
 
     bool running = true;
@@ -364,7 +324,16 @@ int runWindowed(const Options& o) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const Options o = parseArgs(argc, argv);
-    if (o.headless) return runHeadless(o);
-    return runWindowed(o);
+    const cli::ParseResult parsed = cli::parseArgs(argc, argv);
+    if (parsed.help) {
+        std::fputs(cli::usage().c_str(), stdout);
+        return 0;
+    }
+    if (!parsed.error.empty()) {
+        std::fprintf(stderr, "pocket-pal: %s\n\n", parsed.error.c_str());
+        std::fputs(cli::usage().c_str(), stderr);
+        return 2;
+    }
+    if (parsed.options.headless) return runHeadless(parsed.options);
+    return runWindowed(parsed.options);
 }
